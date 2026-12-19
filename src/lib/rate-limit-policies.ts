@@ -282,3 +282,55 @@ export function rateLimitKey(policy: RateLimitPolicy, ip: string, userId?: strin
   const subject = policy.keyBy === "user" && userId ? `u:${userId}` : `ip:${ip || "unknown"}`;
   return `${policy.name}:${subject}`;
 }
+
+export interface RateLimitDecision {
+  allowed: boolean;
+  /** True when the decision was produced by the Redis-unavailable fallback. */
+  degraded: boolean;
+  policy: string;
+  reason?: string;
+}
+
+export type RateLimitAlertSink = (alert: {
+  event: "rate_limit_backend_unavailable";
+  policy: string;
+  failOpen: boolean;
+  error: string;
+}) => void;
+
+const defaultAlertSink: RateLimitAlertSink = (alert) => {
+  console.error("[rate-limit] Redis unavailable — applying fallback policy", alert);
+};
+
+/**
+ * Fallback decision used when the Redis limiter backend cannot be reached.
+ *
+ * - Fail-open policies (failOpen: true) allow the request through and emit an
+ *   alert so operators can see the degraded state.
+ * - Fail-closed policies (failOpen: false, e.g. auth/payments) reject the
+ *   request and emit the same alert.
+ *
+ * Exposed so chaos tests can assert both the alert and the allow-all/block
+ * behaviour without needing a live Redis connection.
+ */
+export function resolveRateLimitBackendFailure(
+  policy: RateLimitPolicy,
+  error: unknown,
+  alertSink: RateLimitAlertSink = defaultAlertSink
+): RateLimitDecision {
+  const message = error instanceof Error ? error.message : String(error);
+  alertSink({
+    event: "rate_limit_backend_unavailable",
+    policy: policy.name,
+    failOpen: policy.failOpen,
+    error: message,
+  });
+  return {
+    allowed: policy.failOpen,
+    degraded: true,
+    policy: policy.name,
+    reason: policy.failOpen
+      ? "redis_unavailable_fail_open"
+      : "redis_unavailable_fail_closed",
+  };
+}

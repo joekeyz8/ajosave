@@ -24,8 +24,38 @@ const config = {
       statements: 70,
     },
   },
-  // Integration tests opt into the Node environment with a file pragma.
+  // Integration, performance, and chaos tests opt into the Node environment
+  // with a `@jest-environment node` file pragma. They rely on testcontainers
+  // and real network/database access, so they must never run under jsdom.
   testEnvironmentOptions: {},
+  projects: [
+    {
+      displayName: "unit",
+      testEnvironment: "jest-environment-jsdom",
+      testMatch: ["<rootDir>/src/**/*.{test,spec}.{ts,tsx}"],
+      testPathIgnorePatterns: [
+        "<rootDir>/node_modules/",
+        "<rootDir>/.next/",
+        "<rootDir>/e2e/",
+        "<rootDir>/tests/integration/",
+        "<rootDir>/tests/performance/",
+        "<rootDir>/tests/chaos/",
+      ],
+    },
+    {
+      displayName: "integration",
+      testEnvironment: "node",
+      testMatch: [
+        "<rootDir>/tests/integration/**/*.{test,spec}.{ts,tsx}",
+        "<rootDir>/tests/performance/**/*.{test,spec}.{ts,tsx}",
+        "<rootDir>/tests/chaos/**/*.{test,spec}.{ts,tsx}",
+      ],
+      testPathIgnorePatterns: ["<rootDir>/node_modules/", "<rootDir>/.next/", "<rootDir>/e2e/"],
+      // Integration suites manage their own lifecycle (testcontainers, Redis
+      // fault injection) and can be slow; give them a generous timeout.
+      testTimeout: 60000,
+    },
+  ],
 };
 
 module.exports = createJestConfig(config);

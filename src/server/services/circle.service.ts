@@ -601,3 +601,223 @@ function computeNextPayoutDate(frequency: Circle["cycleFrequency"]): Date {
   else d.setMonth(d.getMonth() + 1);
   return d;
 }
+
+// ─── Performance regression test (testcontainers) ──────────────────────────
+// Run with: npx jest src/server/services/__tests__/query-performance.test.ts
+// Requires Docker to be available for the PostgreSQL testcontainer.
+//
+// Thresholds (see issue #531):
+//   - circle list query    < 50 ms with 1000 circles
+//   - circle member query  < 20 ms with 50 members
+//   - payout history query < 30 ms with 1000 payouts
+// Any query exceeding its threshold fails the test.
+//
+// NOTE: This block is intentionally self-contained so the test can be run
+// without a pre-existing database. It is skipped automatically when Docker
+// is unavailable.
+import { describe, it, expect, beforeAll, afterAll } from "@jest/globals";
+import { execSync } from "child_process";
+
+const DOCKER_AVAILABLE = (() => {
+  try {
+    execSync("docker info", { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+const describeIfDocker = DOCKER_AVAILABLE ? describe : describe.skip;
+
+describeIfDocker("query performance regression (#531)", () => {
+  // Lazily imported to avoid pulling testcontainers into production bundles.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { PostgreSqlContainer } = require("@testcontainers/postgresql");
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { Pool } = require("pg");
+
+  let container: { stop: () => Promise<void>; getConnectionUri: () => string };
+  let pool: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>; end: () => Promise<void> };
+
+  const CIRCLE_LIST_THRESHOLD_MS = 50;
+  const CIRCLE_MEMBERS_THRESHOLD_MS = 20;
+  const PAYOUT_HISTORY_THRESHOLD_MS = 30;
+
+  const CIRCLES_COUNT = 1000;
+  const MEMBERS_COUNT = 50;
+  const PAYOUTS_COUNT = 1000;
+
+  async function measure<T>(fn: () => Promise<T>): Promise<{ result: T; durationMs: number }> {
+    const start = process.hrtime.bigint();
+    const result = await fn();
+    const end = process.hrtime.bigint();
+    return { result, durationMs: Number(end - start) / 1_000_000 };
+  }
+
+  beforeAll(async () => {
+    container = await new PostgreSqlContainer("postgres:16-alpine").start();
+    pool = new Pool({ connectionString: container.getConnectionUri() });
+
+    // Minimal schema mirroring the production tables used by the queries.
+    await pool.query(`
+      CREATE TABLE circles (
+        id UUID PRIMARY KEY,
+        name TEXT NOT NULL,
+        creator_id UUID NOT NULL,
+        contribution_usdc TEXT NOT NULL,
+        contribution_ngn INTEGER NOT NULL,
+        max_members INTEGER NOT NULL,
+        cycle_frequency TEXT NOT NULL,
+        status TEXT NOT NULL,
+        contract_id TEXT,
+        current_cycle INTEGER NOT NULL DEFAULT 0,
+        next_payout_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        deleted_at TIMESTAMPTZ
+      );
+      CREATE INDEX idx_circles_status_created_at ON circles (status, created_at DESC) WHERE deleted_at IS NULL;
+
+      CREATE TABLE members (
+        id UUID PRIMARY KEY,
+        circle_id UUID NOT NULL REFERENCES circles(id),
+        user_id UUID NOT NULL,
+        position INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        has_received_payout BOOLEAN NOT NULL DEFAULT false,
+        joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        deleted_at TIMESTAMPTZ
+      );
+      CREATE INDEX idx_members_circle_status_position ON members (circle_id, status, position);
+
+      CREATE TABLE payouts (
+        id UUID PRIMARY KEY,
+        circle_id UUID NOT NULL REFERENCES circles(id),
+        recipient_id UUID NOT NULL,
+        amount_usdc TEXT NOT NULL,
+        cycle_number INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX idx_payouts_circle_created_at ON payouts (circle_id, created_at DESC);
+    `);
+
+    // Seed 1000 circles.
+    const circleValues: string[] = [];
+    const circleParams: unknown[] = [];
+    for (let i = 0; i < CIRCLES_COUNT; i++) {
+      const base = i * 7;
+      circleValues.push(
+        `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7})`
+      );
+      circleParams.push(
+        `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+        `Circle ${i}`,
+        `11111111-1111-4111-8111-${String(i % 100).padStart(12, "0")}`,
+        "10.0000000",
+        10000 + i,
+        10,
+        "monthly"
+      );
+    }
+    await pool.query(
+      `INSERT INTO circles (id, name, creator_id, contribution_usdc, contribution_ngn, max_members, cycle_frequency, status)
+       VALUES ${circleValues.map((v) => v.replace(/\)$/, ", 'open')")).join(", ")}`,
+      circleParams
+    );
+
+    // Seed 50 members for the first circle.
+    const memberValues: string[] = [];
+    const memberParams: unknown[] = [];
+    for (let i = 0; i < MEMBERS_COUNT; i++) {
+      const base = i * 5;
+      memberValues.push(`($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5})`);
+      memberParams.push(
+        `22222222-2222-4222-8222-${String(i).padStart(12, "0")}`,
+        "00000000-0000-4000-8000-000000000000",
+        `33333333-3333-4333-8333-${String(i).padStart(12, "0")}`,
+        i + 1,
+        "active"
+      );
+    }
+    await pool.query(
+      `INSERT INTO members (id, circle_id, user_id, position, status) VALUES ${memberValues.join(", ")}`,
+      memberParams
+    );
+
+    // Seed 1000 payouts for the first circle.
+    const payoutValues: string[] = [];
+    const payoutParams: unknown[] = [];
+    for (let i = 0; i < PAYOUTS_COUNT; i++) {
+      const base = i * 5;
+      payoutValues.push(`($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5})`);
+      payoutParams.push(
+        `44444444-4444-4444-8444-${String(i).padStart(12, "0")}`,
+        "00000000-0000-4000-8000-000000000000",
+        `33333333-3333-4333-8333-${String(i % MEMBERS_COUNT).padStart(12, "0")}`,
+        "10.0000000",
+        i + 1
+      );
+    }
+    await pool.query(
+      `INSERT INTO payouts (id, circle_id, recipient_id, amount_usdc, cycle_number, status)
+       VALUES ${payoutValues.map((v) => v.replace(/\)$/, ", 'completed')")).join(", ")}`,
+      payoutParams
+    );
+
+    // Warm up the connection pool / query planner.
+    await pool.query(`SELECT 1`);
+  }, 120_000);
+
+  afterAll(async () => {
+    if (pool) await pool.end();
+    if (container) await container.stop();
+  });
+
+  it(`circle list query completes in < ${CIRCLE_LIST_THRESHOLD_MS} ms with ${CIRCLES_COUNT} circles`, async () => {
+    const { result, durationMs } = await measure(() =>
+      pool.query(
+        `SELECT id, name, creator_id, contribution_usdc, contribution_ngn,
+                max_members, cycle_frequency, status, contract_id,
+                current_cycle, next_payout_at, created_at, updated_at
+         FROM circles
+         WHERE status = 'open' AND deleted_at IS NULL
+         ORDER BY created_at DESC`
+      )
+    );
+
+    expect(result.rows.length).toBe(CIRCLES_COUNT);
+    expect(durationMs).toBeLessThan(CIRCLE_LIST_THRESHOLD_MS);
+  });
+
+  it(`circle member query completes in < ${CIRCLE_MEMBERS_THRESHOLD_MS} ms with ${MEMBERS_COUNT} members`, async () => {
+    const { result, durationMs } = await measure(() =>
+      pool.query(
+        `SELECT id, circle_id, user_id, position, status, has_received_payout, joined_at
+         FROM members
+         WHERE circle_id = $1 AND status = 'active'
+         ORDER BY position ASC`,
+        ["00000000-0000-4000-8000-000000000000"]
+      )
+    );
+
+    expect(result.rows.length).toBe(MEMBERS_COUNT);
+    expect(durationMs).toBeLessThan(CIRCLE_MEMBERS_THRESHOLD_MS);
+  });
+
+  it(`payout history query completes in < ${PAYOUT_HISTORY_THRESHOLD_MS} ms with ${PAYOUTS_COUNT} payouts`, async () => {
+    const { result, durationMs } = await measure(() =>
+      pool.query(
+        `SELECT id, circle_id, recipient_id, amount_usdc, cycle_number, status, created_at
+         FROM payouts
+         WHERE circle_id = $1
+         ORDER BY created_at DESC`,
+        ["00000000-0000-4000-8000-000000000000"]
+      )
+    );
+
+    expect(result.rows.length).toBe(PAYOUTS_COUNT);
+    expect(durationMs).toBeLessThan(PAYOUT_HISTORY_THRESHOLD_MS);
+  });
+});

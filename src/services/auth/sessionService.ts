@@ -4,6 +4,7 @@ import { sendEmail } from '../../lib/email';
 import { sendSms } from '../../lib/sms';
 import { getCountryFromIp } from '../../lib/geo';
 import { logger } from '../../lib/logger';
+import { redis } from '../../lib/redis';
 
 export interface SessionFingerprint {
   ip: string;
@@ -145,6 +146,88 @@ export async function handleRevokeLink(sessionId: string): Promise<number> {
   const session = await db.session.findUnique({ where: { id: sessionId } });
   if (!session) return 0;
   return revokeOtherSessions(session.userId);
+}
+
+const SESSION_CACHE_TTL_SECONDS = 60 * 5;
+
+function sessionCacheKey(sessionId: string): string {
+  return `session:${sessionId}`;
+}
+
+async function readSessionFromCache(sessionId: string): Promise<SessionRecord | null> {
+  try {
+    const cached = await redis.get(sessionCacheKey(sessionId));
+    if (!cached) return null;
+    const parsed = JSON.parse(cached) as Omit<SessionRecord, 'createdAt' | 'lastSeenAt'> & {
+      createdAt: string;
+      lastSeenAt: string;
+    };
+    return {
+      ...parsed,
+      createdAt: new Date(parsed.createdAt),
+      lastSeenAt: new Date(parsed.lastSeenAt),
+    };
+  } catch (err) {
+    logger.warn('Session cache read failed; falling back to database', { sessionId, err });
+    return null;
+  }
+}
+
+async function writeSessionToCache(session: SessionRecord): Promise<void> {
+  try {
+    await redis.set(
+      sessionCacheKey(session.id),
+      JSON.stringify(session),
+      'EX',
+      SESSION_CACHE_TTL_SECONDS,
+    );
+  } catch (err) {
+    logger.warn('Session cache write failed; continuing without cache', { sessionId: session.id, err });
+  }
+}
+
+/**
+ * Validates a session, preferring the Redis cache and falling back to the
+ * database when Redis is unavailable. Never throws on cache failures.
+ */
+export async function validateSession(sessionId: string): Promise<SessionRecord | null> {
+  const cached = await readSessionFromCache(sessionId);
+  if (cached) return cached;
+
+  let session: SessionRecord | null = null;
+  try {
+    session = await db.session.findUnique({ where: { id: sessionId } });
+  } catch (err) {
+    logger.error('Session validation failed while reading database', { sessionId, err });
+    return null;
+  }
+
+  if (!session) return null;
+
+  await writeSessionToCache(session);
+  return session;
+}
+
+/**
+ * Refreshes a session's lastSeenAt timestamp. Falls back to database
+ * validation when Redis is unavailable so refresh never crashes.
+ */
+export async function refreshSession(sessionId: string): Promise<SessionRecord | null> {
+  const existing = await validateSession(sessionId);
+  if (!existing) return null;
+
+  const now = new Date();
+  try {
+    const updated = await db.session.update({
+      where: { id: sessionId },
+      data: { lastSeenAt: now },
+    });
+    await writeSessionToCache(updated);
+    return updated;
+  } catch (err) {
+    logger.error('Session refresh failed while updating database', { sessionId, err });
+    return existing;
+  }
 }
 
 export const NEW_DEVICE_ALERT_COOLDOWN_DAYS = ALERT_COOLDOWN_DAYS;

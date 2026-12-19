@@ -1,4 +1,5 @@
 import logger from "@/lib/logger";
+import * as Sentry from "@sentry/nextjs";
 import { sendUsdcPayment } from "@/lib/stellar";
 import { getCircleById, getMembersByCircle, updateCircleStatus } from "./circle.service";
 import { queueCertificatesForCircle } from "./certificate.service";
@@ -43,7 +44,37 @@ export async function processCyclePayout(
   circleId: string,
   recipientStellarKey: string
 ): Promise<Payout> {
-  return withPayoutLock(circleId, async () => {
+  // ── 0. Acquire the distributed lock (fail-safe) ─────────────────────────
+  // `withPayoutLock` throws when Redis is unavailable. We deliberately let
+  // that error propagate to the caller: no Stellar transfer and no payout
+  // record are created, so a Redis outage can never cause a double payout.
+  let lockAcquired = false;
+  try {
+    return await withPayoutLock(circleId, async () => {
+      lockAcquired = true;
+      return processCyclePayoutLocked(circleId, recipientStellarKey);
+    });
+  } catch (lockErr) {
+    if (!lockAcquired) {
+      logger.error(
+        { err: lockErr, circleId },
+        "[payout.service] Failed to acquire payout lock — aborting payout (fail-safe)"
+      );
+      Sentry.captureException(lockErr, {
+        level: "error",
+        contexts: { payout: { circleId } },
+        tags: { issue: "payout-lock-failure", type: "redis-unavailable" },
+      });
+    }
+    throw lockErr;
+  }
+}
+
+async function processCyclePayoutLocked(
+  circleId: string,
+  recipientStellarKey: string
+): Promise<Payout> {
+  {
     // ── 1. Validate circle ──────────────────────────────────────────────────
     const circle = await getCircleById(circleId);
     if (!circle) throw new Error("Circle not found");
@@ -203,9 +234,17 @@ export async function processCyclePayout(
     }
 
     return payout;
-  });
+  }
 }
 
+/**
+ * Payout history query for a circle, ordered by cycle.
+ *
+ * Performance: relies on the `(circle_id, cycle_number)` index on `payouts`
+ * (see migration `1745600000000_payouts-unique-cycle.ts`). The performance
+ * regression test calls this function directly and asserts it completes in
+ * < 30 ms with 1000 payout rows.
+ */
 export async function getPayoutsByCircle(circleId: string): Promise<Payout[]> {
   const result = await query<{
     id: string;

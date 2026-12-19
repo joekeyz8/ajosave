@@ -66,3 +66,50 @@ export function getQueryStats(limit = 20) {
 export function resetQueryStats(): void {
   stats.clear();
 }
+
+export interface QueryLatency {
+  sql: string;
+  count: number;
+  errors: number;
+  totalMs: number;
+  maxMs: number;
+  avgMs: number;
+  slowCount: number;
+}
+
+/**
+ * Look up recorded latency for a specific statement (matched by normalized SQL).
+ * Returns null when the statement has not been recorded.
+ */
+export function getQueryLatency(text: string): QueryLatency | null {
+  const s = stats.get(normalizeSql(text));
+  if (!s) return null;
+  return { ...s, avgMs: s.count ? s.totalMs / s.count : 0 };
+}
+
+/**
+ * Assert that a recorded statement's latency stays within a threshold.
+ * Throws when the statement was never recorded, or when its max (and
+ * optionally average) latency exceeds the given budget.
+ */
+export function assertQueryLatency(
+  text: string,
+  maxMs: number,
+  options: { maxAvgMs?: number } = {},
+): QueryLatency {
+  const latency = getQueryLatency(text);
+  if (!latency) {
+    throw new Error(`No query metrics recorded for: ${normalizeSql(text)}`);
+  }
+  if (latency.maxMs > maxMs) {
+    throw new Error(
+      `Query exceeded latency budget: max ${latency.maxMs.toFixed(2)}ms > ${maxMs}ms (${latency.sql})`,
+    );
+  }
+  if (options.maxAvgMs !== undefined && latency.avgMs > options.maxAvgMs) {
+    throw new Error(
+      `Query exceeded average latency budget: avg ${latency.avgMs.toFixed(2)}ms > ${options.maxAvgMs}ms (${latency.sql})`,
+    );
+  }
+  return latency;
+}

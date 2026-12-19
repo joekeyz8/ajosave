@@ -31,8 +31,12 @@ export async function isSessionRevoked(tokenHash: string): Promise<boolean> {
   try {
     const redis = await getRedis();
     if (await redis.get(`${REVOKED_PREFIX}${tokenHash}`)) return true;
-  } catch {
+  } catch (err) {
     // Redis unavailable: fall back to the database as source of truth
+    console.warn(
+      "[sessions] Redis unavailable during revocation check; falling back to database:",
+      err
+    );
   }
   return (await getSessionByTokenHash(tokenHash)) === null;
 }
