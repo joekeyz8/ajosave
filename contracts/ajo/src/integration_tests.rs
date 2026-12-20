@@ -1043,4 +1043,59 @@ let (cycle, max, _, completed, _) = client.get_state();
         f.client.payout();
         assert_eq!(f.client.check_invariants(), (0, 0, 0));
     }
+
+    // ─── Upgrade timelock contract tests (issue #528) ─────────────────────────
+
+    /// Issue #528: `upgrade` called immediately after `propose_upgrade` is
+    /// rejected with the `TimelockActive` error.
+    #[test]
+    fn test_upgrade_immediately_after_propose_returns_timelock_active() {
+        use soroban_sdk::BytesN;
+
+        let f = setup_fixture(2);
+        let new_wasm_hash = BytesN::from_array(&f.env, &[12u8; 32]);
+
+        f.client.propose_upgrade(&new_wasm_hash);
+        // No ledger time has elapsed — the 48h timelock is still active.
+        assert_eq!(
+            f.client.try_upgrade(&new_wasm_hash),
+            Err(Ok(crate::Error::TimelockActive))
+        );
+    }
+
+    /// Issue #528: `upgrade` succeeds once the 48-hour timelock has elapsed.
+    #[test]
+    fn test_upgrade_succeeds_after_48h_timelock() {
+        use soroban_sdk::BytesN;
+
+        let f = setup_fixture(2);
+        let new_wasm_hash = BytesN::from_array(&f.env, &[13u8; 32]);
+
+        f.client.propose_upgrade(&new_wasm_hash);
+        f.env.ledger().with_mut(|l| l.timestamp += 172_800); // 48 hours
+        assert_eq!(f.client.try_upgrade(&new_wasm_hash), Ok(Ok(())));
+    }
+
+    /// Issue #528: proposing a second upgrade while one is already pending is
+    /// rejected, so the timelock cannot be reset or replaced mid-flight.
+    #[test]
+    fn test_propose_second_upgrade_while_pending_is_rejected() {
+        use soroban_sdk::BytesN;
+
+        let f = setup_fixture(2);
+        let first_hash = BytesN::from_array(&f.env, &[14u8; 32]);
+        let second_hash = BytesN::from_array(&f.env, &[15u8; 32]);
+
+        f.client.propose_upgrade(&first_hash);
+        assert!(
+            f.client.try_propose_upgrade(&second_hash).is_err(),
+            "a second proposal must be rejected while one is pending"
+        );
+
+        // The original proposal remains intact and still requires the full timelock.
+        assert_eq!(
+            f.client.try_upgrade(&first_hash),
+            Err(Ok(crate::Error::TimelockActive))
+        );
+    }
 }

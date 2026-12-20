@@ -38,6 +38,25 @@ jobs:
         with:
           category: codeql-js
 
+  jest-snapshots:
+    name: Jest Snapshot Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+
+      - run: npm ci
+
+      # Snapshots are committed artifacts that must be reviewed manually.
+      # `--ci` makes Jest fail (instead of silently writing/updating snapshots)
+      # whenever a stored snapshot is missing or out of date, so unintentional
+      # rendering changes cannot slip through code review. Do NOT add `-u`/`--updateSnapshot`
+      # here; update snapshots locally, review the diff, and commit them by hand.
+      - name: Run Jest suite (snapshots must be up to date)
+        run: npm test -- --ci
+
   npm-audit:
     name: npm Dependency Audit
     runs-on: ubuntu-latest

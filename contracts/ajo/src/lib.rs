@@ -87,6 +87,10 @@ pub enum Error {
     InvalidCycleInterval = 3,
     /// `pause` was not approved by enough multi-sig pause signers.
     InsufficientApprovals = 4,
+    /// The contract's token balance is below the pot owed for the current
+    /// payout (e.g. tokens were accidentally drained). Returned by `payout`
+    /// before any state mutation or token transfer.
+    InsufficientFunds = 5,
 }
 
 // ─── Storage keys ─────────────────────────────────────────────────────────────
@@ -586,6 +590,18 @@ impl AjoContract {
             .expect("pot overflow");
         Self::enforce_payout_multisig(&env, current_cycle, pot);
 
+        // ─── Balance check before any state mutation (issue #524) ─────────────
+        // If the contract's token balance is below the pot owed (e.g. tokens
+        // were accidentally drained), fail cleanly with a typed error instead
+        // of panicking or silently no-oping. Must run before effects so no
+        // state is mutated on failure.
+        let token_client = token::Client::new(&env, &token);
+        let contract_balance = token_client.balance(&env.current_contract_address());
+        if contract_balance < pot {
+            env.storage().instance().set(&DataKey::PayoutLock, &false);
+            return Err(Error::InsufficientFunds);
+        }
+
         // ─── Effects before external call ─────────────────────────────────────
         if current_cycle >= max_members {
             env.storage().instance().set(&DataKey::Completed, &true);
@@ -604,7 +620,6 @@ impl AjoContract {
         }
 
         // ─── Interaction ──────────────────────────────────────────────────────
-        let token_client = token::Client::new(&env, &token);
         let balance_before = token_client.balance(&recipient);
         token_client.transfer(&env.current_contract_address(), &recipient, &pot);
         if token_client.balance(&recipient) - balance_before != pot {

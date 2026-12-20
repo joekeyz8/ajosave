@@ -18,6 +18,25 @@ export default defineConfig({
       testMatch: /e2e\/(?!visual\/|accessibility\/).*\.spec\.ts/,
       use: { ...devices["Desktop Chrome"] },
     },
+    // Wallet mismatch detection & recovery — issue #529
+    // Uses the Freighter mock extension fixture (e2e/fixtures/freighter-mock.ts)
+    // and runs serially so extension state is deterministic in CI.
+    {
+      name: "wallet-mismatch",
+      testMatch: /e2e\/wallet-mismatch\.spec\.ts/,
+      fullyParallel: false,
+      use: {
+        ...devices["Desktop Chrome"],
+        // Extension-backed tests need a persistent context; the fixture
+        // launches it with the mock extension loaded.
+        launchOptions: {
+          args: [
+            "--disable-extensions-except=e2e/fixtures/freighter-mock",
+            "--load-extension=e2e/fixtures/freighter-mock",
+          ],
+        },
+      },
+    },
     // Accessibility tests — issue #91
     {
       name: "accessibility",

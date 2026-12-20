@@ -107,7 +107,42 @@ export async function processCyclePayout(
     // This is the only side-effect that cannot be rolled back. We issue the
     // transfer *before* writing to the DB so that if the DB write fails we
     // can retry (the idempotency check above will short-circuit on retry).
-    const txHash = await sendUsdcPayment(recipientStellarKey, totalPot);
+    let txHash: string;
+    try {
+      txHash = await sendUsdcPayment(recipientStellarKey, totalPot);
+    } catch (paymentErr) {
+      // Issue #524: the contract/token returns `InsufficientFunds` when its
+      // USDC balance is zero (e.g. tokens were accidentally drained). This is
+      // a clean, expected error — not a panic and not a silent no-op. Alert
+      // loudly and abort before any DB write, member flag update, or outbox
+      // event is enqueued.
+      if (isInsufficientFundsError(paymentErr)) {
+        const errorMessage =
+          `Insufficient funds in payout contract for circle ${circleId} ` +
+          `cycle ${cycleNumber} (amount: ${totalPot} USDC). ` +
+          `No payout record was written. See MAINNET_RUNBOOK.md for recovery.`;
+        console.error(`[payout.service] ${errorMessage}`, paymentErr);
+        Sentry.captureException(paymentErr, {
+          level: "fatal",
+          contexts: {
+            payout: {
+              circleId,
+              cycleNumber,
+              amount: totalPot,
+              recipientStellarKey,
+            },
+          },
+          tags: {
+            issue: "insufficient-funds",
+            type: "payout-insufficient-funds",
+          },
+        });
+        throw new Error(errorMessage);
+      }
+
+      // Any other Stellar error propagates unchanged.
+      throw paymentErr;
+    }
 
     // ── 5. Persist the payout record ────────────────────────────────────────
     const payoutId = randomUUID();
@@ -204,6 +239,33 @@ export async function processCyclePayout(
 
     return payout;
   });
+}
+
+/**
+ * Detect an `InsufficientFunds` error surfaced by the payout contract / token.
+ *
+ * The contract returns a structured error (e.g. `{ code: "InsufficientFunds" }`
+ * or a message containing `InsufficientFunds` / `insufficient funds`). We match
+ * defensively on both shapes so the check works across SDK versions.
+ */
+function isInsufficientFundsError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err === "string") {
+    return /insufficient[_\s-]?funds/i.test(err);
+  }
+  if (typeof err === "object") {
+    const e = err as { code?: unknown; name?: unknown; message?: unknown };
+    if (typeof e.code === "string" && /insufficient[_\s-]?funds/i.test(e.code)) {
+      return true;
+    }
+    if (typeof e.name === "string" && /insufficient[_\s-]?funds/i.test(e.name)) {
+      return true;
+    }
+    if (typeof e.message === "string" && /insufficient[_\s-]?funds/i.test(e.message)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function getPayoutsByCircle(circleId: string): Promise<Payout[]> {

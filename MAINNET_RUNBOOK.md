@@ -78,3 +78,43 @@ through the `stellarBreaker` and `sorobanBreaker` singletons in `src/lib/circuit
   The outbox processor (`POST /api/v1/cron/process-outbox`) replays them with exponential backoff; if the circuit is still open the event is retried, and after `OUTBOX_MAX_ATTEMPTS` it moves to the dead-letter queue (`/api/v1/admin/outbox/dead-letter`) for manual replay.
 - **Reads:** `getUsdcBalance` returns `"0"` while open; `getContractEvents` throws and the indexer retries on its next run.
 - **Operator action:** check Horizon/RPC status, then monitor the outbox backlog. Do not manually resubmit deferred payments — replay dead-letter events instead to avoid double payouts.
+
+## Payout Insufficient Funds Recovery
+
+When the contract's USDC balance is zero (or lower than the requested payout) at the time `payout` is called, the contract returns an `InsufficientFunds` error instead of panicking or silently succeeding. The payout service (`src/services/payout.service.ts`) treats this as a hard failure: it raises an alert and does **not** write a payout record to the database, so the payout can be safely retried once the contract is funded.
+
+### 1. Confirm the failure and the contract balance
+
+1. Check the alert channel for `PayoutInsufficientFunds` (emitted by `payout.service.ts`). The alert includes the payout id, amount, and contract address.
+2. Confirm the contract's USDC balance is zero or below the requested amount:
+   - Query the token contract's `balance` for the payout contract address via Soroban RPC (`getUsdcBalance` / `src/lib/soroban.ts`), or
+   - Inspect the `InsufficientFunds` error in the transaction simulation / failed invocation logs.
+3. Verify no payout record was written for the affected payout id (`payouts` table). If a record exists, stop and escalate — the idempotency guard has been bypassed.
+
+### 2. Identify the cause
+
+| Symptom | Likely cause | Action |
+|---------|--------------|--------|
+| Balance is zero and there are unexpected outbound transfers in contract events | Accidental drain (compromised key or mis-issued payout) | Treat as a security incident: pause payouts, initiate emergency key rotation (see Key Signing Policy), then continue with step 3. |
+| Balance is zero and the token address configured on the contract does not match the mainnet USDC issuer/asset | Misconfigured token | Do **not** top up. Escalate to `ADMIN` to correct the token configuration via the signed policy flow. |
+| Balance is zero and a scheduled treasury top-up is missing or failed | Failed top-up | Re-run the treasury top-up (step 3) and check the top-up job logs. |
+| Balance is non-zero but below the payout amount | Under-funded contract | Top up by at least the shortfall plus a buffer (step 3). |
+
+### 3. Top up the contract's USDC balance
+
+1. Compute the shortfall: `requested amount - current contract balance`, plus an operational buffer.
+2. Submit a treasury transfer of USDC to the payout contract address. Withdrawals above the daily limit require the `TREASURY` 3-of-5 signing threshold (see Key Signing Policy).
+3. Wait for the transfer to be confirmed on-chain and re-query the contract balance to confirm it covers the pending payout.
+
+### 4. Re-trigger the payout safely
+
+- Because no DB record was written, the payout remains in its pre-payout state and can be re-triggered through the normal payout flow (or the admin retry endpoint) once the balance is confirmed.
+- The payout service is idempotent per payout id: re-triggering a payout that already succeeded is a no-op, so a retry cannot double-pay.
+- Do **not** manually invoke `payout` on the contract outside the service — doing so bypasses the idempotency guard and the DB record.
+
+### 5. Verify recovery
+
+- Confirm the retried payout succeeds and exactly one payout record exists for the payout id.
+- Confirm the contract balance decreased by the payout amount and the recipient received the USDC.
+- Confirm no further `PayoutInsufficientFunds` alerts fire for the payout.
+- If the cause was an accidental drain or misconfiguration, keep payouts paused until the incident is closed and the root cause is documented.
