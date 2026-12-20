@@ -335,3 +335,58 @@ fn initialize_cycle_interval_boundaries() {
     assert_eq!(try_init_with_interval(86_400), Ok(()));
     assert_eq!(try_init_with_interval(86_401), Ok(()));
 }
+
+// ─── #532 Member payout ordering with randomised seed ─────────────────────────
+
+fn started_with_seed(env: &Env, seed: u64) -> (Address, Vec<Address>, AjoContractClient<'_>) {
+    let (admin, members, client) = started(env);
+    client.set_payout_seed(&seed);
+    (admin, members, client)
+}
+
+#[test]
+fn payout_order_is_deterministic_for_same_seed() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_, _, client) = started_with_seed(&env, 42);
+
+    let first = client.get_payout_order();
+    for _ in 0..5 {
+        assert_eq!(client.get_payout_order(), first, "same seed must yield identical order");
+    }
+}
+
+#[test]
+fn payout_order_differs_for_different_seeds() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_, _, client) = started(&env);
+
+    client.set_payout_seed(&1);
+    let baseline = client.get_payout_order();
+
+    let mut differs = false;
+    for seed in 2..=32u64 {
+        client.set_payout_seed(&seed);
+        if client.get_payout_order() != baseline {
+            differs = true;
+            break;
+        }
+    }
+    assert!(differs, "different seeds should produce different rotation orders");
+}
+
+#[test]
+fn payout_order_contains_every_member_exactly_once() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_, members, client) = started_with_seed(&env, 7);
+
+    let order = client.get_payout_order();
+    assert_eq!(order.len(), members.len(), "order must include all members");
+
+    for m in members.iter() {
+        let count = order.iter().filter(|x| *x == m).count();
+        assert_eq!(count, 1, "each member must appear exactly once");
+    }
+}

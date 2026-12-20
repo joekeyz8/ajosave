@@ -15,6 +15,18 @@ const config = {
     "!src/app/error.tsx",
     "!src/app/**/error.tsx",
   ],
+  coveragePathIgnorePatterns: [
+    "<rootDir>/node_modules/",
+    "<rootDir>/.next/",
+    "<rootDir>/coverage/",
+    "<rootDir>/e2e/",
+    "src/.*\\.generated\\.ts$",
+    "src/.*\\.d\\.ts$",
+    "src/.*\\.module\\.css\\.d\\.ts$",
+    "src/generated/",
+    "src/api/generated/",
+    "src/client/generated/",
+  ],
   coverageReporters: ["text", "lcov", "json-summary"],
   coverageThreshold: {
     global: {
@@ -22,6 +34,18 @@ const config = {
       functions: 70,
       branches: 70,
       statements: 70,
+    },
+    "./src/server/services/": {
+      lines: 70,
+      functions: 70,
+      branches: 70,
+      statements: 70,
+    },
+    "./src/lib/": {
+      lines: 80,
+      functions: 80,
+      branches: 80,
+      statements: 80,
     },
   },
   // Integration tests opt into the Node environment with a file pragma.

@@ -153,6 +153,10 @@ pub enum DataKey {
     PayoutSigners,                   // Vec<Address>: N approvers
     PayoutRequiredSigs,              // u32: M
     PayoutApproval(u32),             // cycle → PendingPayoutApproval
+
+    // ─── Payout rotation seed (issue #532) - instance storage ───────────────────
+    /// Seed used to derive the deterministic payout rotation order.
+    PayoutSeed,                      // u64
 }
 
 /// Pending M-of-N approval for a large payout (issue #448).
@@ -321,6 +325,7 @@ impl AjoContract {
         env.storage().instance().set(&DataKey::CurrentCycle, &0u32);
         env.storage().instance().set(&DataKey::Paused, &false);
         env.storage().instance().set(&DataKey::Completed, &false);
+        env.storage().instance().set(&DataKey::PayoutSeed, &0u64);
 
         env.events().publish(
             (Symbol::new(&env, "initialized"),),
@@ -558,26 +563,15 @@ impl AjoContract {
             }
         }
 
-        // Determine recipient from payout order (default: join order)
-        let payout_order: Vec<u32> = {
-            let stored: Vec<u32> = env
-                .storage()
-                .instance()
-                .get(&DataKey::PayoutOrder)
-                .unwrap_or(Vec::new(&env));
-            if stored.is_empty() {
-                let mut default_order = Vec::new(&env);
-                for i in 0..max_members {
-                    default_order.push_back(i);
-                }
-                default_order
-            } else {
-                stored
-            }
-        };
-
-        let recipient_idx = payout_order.get(current_cycle - 1).expect("invalid cycle");
-        let recipient = members.get(recipient_idx).expect("invalid member index");
+        // Determine recipient from payout order (default: seeded rotation)
+        let stored_order: Vec<u32> = env
+            .storage()
+            .instance()
+            .get(&DataKey::PayoutOrder)
+            .unwrap_or(Vec::new(&env));
+        let seed: u64 = env.storage().instance().get(&DataKey::PayoutSeed).unwrap_or(0);
+        let rotation = Self::rotation_order(&env, &members, &stored_order, seed);
+        let recipient = rotation.get(current_cycle - 1).expect("invalid cycle");
 
         let token: Address = env.storage().instance().get(&DataKey::Token).expect("not initialized");
         let contribution: i128 = env.storage().instance().get(&DataKey::ContributionAmount).expect("not initialized");
@@ -1075,6 +1069,49 @@ impl AjoContract {
         env.storage().instance().get(&DataKey::PayoutOrder).unwrap_or(vec![&env])
     }
 
+    /// Read-only: the payout rotation order derived from the stored seed and
+    /// the current member list (issue #532).
+    ///
+    /// Deterministic for a given seed: repeated calls return the same order.
+    /// Different seeds (probabilistically) produce different orders. If an
+    /// explicit order was set via `set_payout_order`, that order is returned.
+    pub fn get_rotation_order(env: Env) -> Vec<Address> {
+        Self::extend_instance_ttl(&env);
+        let members: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::Members)
+            .unwrap_or(Vec::new(&env));
+        let stored: Vec<u32> = env
+            .storage()
+            .instance()
+            .get(&DataKey::PayoutOrder)
+            .unwrap_or(Vec::new(&env));
+        let seed: u64 = env.storage().instance().get(&DataKey::PayoutSeed).unwrap_or(0);
+        Self::rotation_order(&env, &members, &stored, seed)
+    }
+
+    /// Read-only: the seed used to derive the payout rotation order (issue #532).
+    pub fn get_payout_seed(env: Env) -> u64 {
+        Self::extend_instance_ttl(&env);
+        env.storage().instance().get(&DataKey::PayoutSeed).unwrap_or(0)
+    }
+
+    /// Set the seed used to derive the payout rotation order (issue #532).
+    /// Admin-only and only allowed before the circle starts.
+    pub fn set_payout_seed(env: Env, seed: u64) {
+        Self::require_not_paused(&env);
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).expect("not initialized");
+        admin.require_auth();
+
+        let current_cycle: u32 = env.storage().instance().get(&DataKey::CurrentCycle).expect("not initialized");
+        if current_cycle > 0 {
+            panic!("cannot set payout seed after circle starts");
+        }
+        env.storage().instance().set(&DataKey::PayoutSeed, &seed);
+        env.events().publish((Symbol::new(&env, "PayoutSeedSet"),), (seed,));
+    }
+
     /// Read-only: get contribution status for every member in a given cycle.
     ///
     /// Returns a `Vec` of `(Address, bool)` tuples — one per member — where
@@ -1534,6 +1571,50 @@ impl AjoContract {
     #[cfg(test)]
     pub fn set_payout_lock(env: Env, locked: bool) {
         env.storage().instance().set(&DataKey::PayoutLock, &locked);
+    }
+
+    /// Deterministic payout rotation order (issue #532).
+    ///
+    /// If an explicit order was set via `set_payout_order`, it is honoured.
+    /// Otherwise the member indices are permuted using a Fisher–Yates shuffle
+    /// driven by a small deterministic PRNG seeded with `seed`. The same seed
+    /// and member list always yield the same order; different seeds yield
+    /// different orders (probabilistically).
+    fn rotation_order(env: &Env, members: &Vec<Address>, stored: &Vec<u32>, seed: u64) -> Vec<Address> {
+        let n = members.len();
+        let mut order: Vec<u32> = Vec::new(env);
+        if !stored.is_empty() {
+            for idx in stored.iter() {
+                order.push_back(idx);
+            }
+        } else {
+            for i in 0..n {
+                order.push_back(i);
+            }
+            // Fisher–Yates shuffle with a deterministic xorshift64* PRNG.
+            let mut state: u64 = if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed };
+            let mut i = n;
+            while i > 1 {
+                i -= 1;
+                state ^= state >> 12;
+                state ^= state << 25;
+                state ^= state >> 27;
+                let rand = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
+                let j = (rand % (i as u64 + 1)) as u32;
+                let a = order.get_unchecked(i);
+                let b = order.get_unchecked(j);
+                order.set(i, b);
+                order.set(j, a);
+            }
+        }
+
+        let mut result: Vec<Address> = Vec::new(env);
+        for idx in order.iter() {
+            if let Some(member) = members.get(idx) {
+                result.push_back(member);
+            }
+        }
+        result
     }
 }
 
