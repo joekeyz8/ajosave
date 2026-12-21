@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import styles from "./page.module.css";
+import SupportTicketPanel from "./SupportTicketPanel";
 
 export const metadata: Metadata = {
   title: "Help Center - Ajosave",
@@ -84,6 +85,8 @@ export default function HelpPage() {
             </p>
           </div>
         </section>
+
+        <SupportTicketPanel />
 
         <div className={styles.support}>
           <h3>Need more help?</h3>

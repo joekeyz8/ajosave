@@ -13,6 +13,23 @@ interface Props {
 
 type ContribStatus = "confirmed" | "missed" | "pending" | "refund_pending" | "refunded";
 
+type PauseReason = "dispute" | "admin_review" | "maintenance" | "other";
+
+const PAUSE_REASON_OPTIONS: { value: PauseReason; label: string }[] = [
+  { value: "dispute", label: "Dispute" },
+  { value: "admin_review", label: "Admin review" },
+  { value: "maintenance", label: "Maintenance" },
+  { value: "other", label: "Other" },
+];
+
+interface CircleEvent {
+  id: string;
+  type: string;
+  reason?: string | null;
+  note?: string | null;
+  createdAt: string;
+}
+
 function ContribPill({ status }: { status: ContribStatus | undefined }) {
   if (!status) {
     return <span className={`${styles.pill} ${styles.pillNone}`}>—</span>;
@@ -49,6 +66,48 @@ export function CircleAdminTab({ circle }: Props) {
   // Payout trigger confirmation state
   const [payoutConfirmOpen, setPayoutConfirmOpen] = useState(false);
   const [payoutLoading, setPayoutLoading] = useState(false);
+
+  // Pause / resume state
+  const [circleStatus, setCircleStatus] = useState(circle.status);
+  const [pauseModalOpen, setPauseModalOpen] = useState(false);
+  const [pauseReason, setPauseReason] = useState<PauseReason | "">("");
+  const [pauseNote, setPauseNote] = useState("");
+  const [pauseLoading, setPauseLoading] = useState(false);
+  const [resumeLoading, setResumeLoading] = useState(false);
+  const [events, setEvents] = useState<CircleEvent[]>([]);
+======>>> REPLACE
+
+<<<<<<< SEARCH
+  useEffect(() => {
+    fetchMembers();
+  }, [fetchMembers]);
+=======
+  useEffect(() => {
+    fetchMembers();
+  }, [fetchMembers]);
+
+  const fetchCircleState = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/admin/circles/${circle.id}`);
+      const json = await res.json();
+      if (json.success && json.data) {
+        setCircleStatus(json.data.status ?? circle.status);
+        if (Array.isArray(json.data.events)) {
+          setEvents(json.data.events);
+        }
+      }
+    } catch {
+      // Non-fatal: keep existing state if refresh fails
+    }
+  }, [circle.id, circle.status]);
+
+  useEffect(() => {
+    setCircleStatus(circle.status);
+  }, [circle.status]);
+
+  useEffect(() => {
+    fetchCircleState();
+  }, [fetchCircleState]);
 
   const fetchMembers = useCallback(async () => {
     setLoading(true);
@@ -119,8 +178,63 @@ export function CircleAdminTab({ circle }: Props) {
     }
   };
 
+  // ── Pause circle ───────────────────────────────────────────────────────────
+  const handlePauseConfirm = async () => {
+    if (!pauseReason) return;
+    setPauseLoading(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetch(`/api/admin/circles/${circle.id}/pause`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reason: pauseReason,
+          note: pauseNote.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error);
+      setCircleStatus("paused");
+      setSuccessMsg("Circle paused. All members have been notified.");
+      setPauseModalOpen(false);
+      setPauseReason("");
+      setPauseNote("");
+      await Promise.all([fetchMembers(), fetchCircleState()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to pause circle");
+    } finally {
+      setPauseLoading(false);
+    }
+  };
+
+  // ── Resume circle ──────────────────────────────────────────────────────────
+  const handleResume = async () => {
+    setResumeLoading(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetch(`/api/admin/circles/${circle.id}/resume`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error);
+      setCircleStatus("active");
+      setSuccessMsg("Circle resumed. All members have been notified.");
+      await Promise.all([fetchMembers(), fetchCircleState()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to resume circle");
+    } finally {
+      setResumeLoading(false);
+    }
+  };
+
   const nextRecipient = members.find(
     (m) => m.position === circle.currentCycle && !m.hasReceivedPayout
+  );
+
+  const pauseResumeEvents = events.filter(
+    (e) => e.type === "circle_paused" || e.type === "circle_resumed"
   );
 
   return (
@@ -137,8 +251,45 @@ export function CircleAdminTab({ circle }: Props) {
         </p>
       )}
 
+      {/* ── Pause / resume controls ── */}
+      {circleStatus === "active" && (
+        <div className={styles.payoutSection}>
+          <div className={styles.payoutInfo}>
+            <p className={styles.payoutInfoTitle}>Pause Circle</p>
+            <p className={styles.payoutInfoSub}>
+              Temporarily pause contributions and payouts. All members will be notified.
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setPauseModalOpen(true)}
+          >
+            Pause Circle
+          </Button>
+        </div>
+      )}
+      {circleStatus === "paused" && (
+        <div className={styles.payoutSection}>
+          <div className={styles.payoutInfo}>
+            <p className={styles.payoutInfoTitle}>Circle Paused</p>
+            <p className={styles.payoutInfoSub}>
+              This circle is currently paused. Resume it to reactivate contributions and payouts.
+            </p>
+          </div>
+          <Button
+            variant="primary"
+            size="sm"
+            loading={resumeLoading}
+            onClick={handleResume}
+          >
+            Resume Circle
+          </Button>
+        </div>
+      )}
+
       {/* ── Manual payout trigger ── */}
-      {circle.status === "active" && (
+      {circleStatus === "active" && (
         <div className={styles.payoutSection}>
           <div className={styles.payoutInfo}>
             <p className={styles.payoutInfoTitle}>Manual Payout Trigger</p>
@@ -157,6 +308,29 @@ export function CircleAdminTab({ circle }: Props) {
             Trigger Payout
           </Button>
         </div>
+      )}
+
+      {/* ── Pause / resume timeline ── */}
+      {pauseResumeEvents.length > 0 && (
+        <div className={styles.toolbar}>
+          <span className={styles.toolbarTitle}>Circle Timeline</span>
+        </div>
+      )}
+      {pauseResumeEvents.length > 0 && (
+        <ul className={styles.timeline} aria-label="Circle pause and resume events">
+          {pauseResumeEvents.map((e) => (
+            <li key={e.id} className={styles.timelineItem}>
+              <span className={styles.timelineType}>
+                {e.type === "circle_paused" ? "Paused" : "Resumed"}
+              </span>
+              {e.reason && <span className={styles.timelineReason}>{e.reason}</span>}
+              {e.note && <span className={styles.timelineNote}>{e.note}</span>}
+              <span className={styles.timelineDate}>
+                {new Date(e.createdAt).toLocaleString()}
+              </span>
+            </li>
+          ))}
+        </ul>
       )}
 
       {/* ── Member contribution table ── */}
@@ -259,6 +433,77 @@ export function CircleAdminTab({ circle }: Props) {
         onConfirm={handlePayoutConfirm}
         onCancel={() => setPayoutConfirmOpen(false)}
       />
+
+      {/* ── Pause circle modal ── */}
+      {pauseModalOpen && (
+        <div
+          className={styles.modalOverlay}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pause-circle-title"
+        >
+          <div className={styles.modal}>
+            <h3 id="pause-circle-title" className={styles.modalTitle}>
+              Pause Circle
+            </h3>
+            <p className={styles.modalMessage}>
+              Pausing will halt contributions and payouts. All members will be notified with the reason.
+            </p>
+            <label className={styles.fieldLabel} htmlFor="pause-reason">
+              Reason <span aria-hidden="true">*</span>
+            </label>
+            <select
+              id="pause-reason"
+              className={styles.select}
+              value={pauseReason}
+              onChange={(e) => setPauseReason(e.target.value as PauseReason | "")}
+              required
+            >
+              <option value="">Select a reason…</option>
+              {PAUSE_REASON_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <label className={styles.fieldLabel} htmlFor="pause-note">
+              Additional details (optional)
+            </label>
+            <textarea
+              id="pause-note"
+              className={styles.textarea}
+              value={pauseNote}
+              onChange={(e) => setPauseNote(e.target.value)}
+              rows={3}
+              maxLength={500}
+              placeholder="Add any context for members…"
+            />
+            <div className={styles.modalActions}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setPauseModalOpen(false);
+                  setPauseReason("");
+                  setPauseNote("");
+                }}
+                disabled={pauseLoading}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={pauseLoading}
+                disabled={!pauseReason}
+                onClick={handlePauseConfirm}
+              >
+                Pause Circle
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

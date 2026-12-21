@@ -78,6 +78,11 @@ export function Navbar() {
             </Link>
           </li>
           <li>
+            <Link href="/help" className={styles.link}>
+              Get Help
+            </Link>
+          </li>
+          <li>
             <Link href="/auth/login" className="btn btn--primary btn--sm">
               Sign In
             </Link>
@@ -124,6 +129,15 @@ export function Navbar() {
                 onClick={() => setMenuOpen(false)}
               >
                 Dashboard
+              </Link>
+            </li>
+            <li>
+              <Link
+                href="/help"
+                className={styles.mobileLink}
+                onClick={() => setMenuOpen(false)}
+              >
+                Get Help
               </Link>
             </li>
             <li className={styles.mobileCta}>

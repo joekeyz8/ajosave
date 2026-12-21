@@ -21,8 +21,8 @@ export default async function DashboardPage() {
 
   return (
     <div className={styles.page}>
-      {/* First-time user onboarding tour — renders only until dismissed */}
-      <OnboardingGate />
+      {/* First-time user onboarding tour — renders only for new users until dismissed */}
+      <OnboardingGate circleCount={circles.length} />
 
       <div className="container">
         <div className={styles.header}>

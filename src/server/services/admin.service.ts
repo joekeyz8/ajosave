@@ -421,3 +421,64 @@ export async function adminGetPayoutRecipientKey(
     cycleNumber: row.cycleNumber,
   };
 }
+
+// ─── Fee Bump Statistics ─────────────────────────────────────────────────────
+
+export interface FeeBumpReasonBreakdown {
+  reason: string;
+  count: number;
+  totalAdditionalFee: string;
+}
+
+export interface FeeBumpStats {
+  /** Total number of fee bump events recorded. */
+  totalFeeBumps: number;
+  /** Sum of additional fees absorbed by the platform (never charged to members). */
+  totalAdditionalFeeAbsorbed: string;
+  /** Fee bump counts and absorbed fees grouped by reason. */
+  byReason: FeeBumpReasonBreakdown[];
+}
+
+/**
+ * Aggregate Stellar fee bump statistics for the admin operations dashboard.
+ *
+ * Fee bump costs are absorbed by the platform and are never charged to circle
+ * members (issue #573). Optionally restrict the aggregation to a time window
+ * via `since` (inclusive).
+ */
+export async function adminGetFeeBumpStats(since?: Date): Promise<FeeBumpStats> {
+  const values: unknown[] = [];
+  let whereClause = "";
+  if (since) {
+    values.push(since);
+    whereClause = `WHERE created_at >= $${values.length}::timestamptz`;
+  }
+
+  const [totals, byReason] = await Promise.all([
+    query<{ total: number; absorbed: string }>(
+      `SELECT
+         COUNT(*)::int AS total,
+         COALESCE(SUM(additional_fee), 0)::text AS absorbed
+       FROM fee_bumps
+       ${whereClause}`,
+      values
+    ),
+    query<{ reason: string; count: number; totalAdditionalFee: string }>(
+      `SELECT
+         COALESCE(reason, 'unknown') AS reason,
+         COUNT(*)::int AS count,
+         COALESCE(SUM(additional_fee), 0)::text AS "totalAdditionalFee"
+       FROM fee_bumps
+       ${whereClause}
+       GROUP BY COALESCE(reason, 'unknown')
+       ORDER BY count DESC`,
+      values
+    ),
+  ]);
+
+  return {
+    totalFeeBumps: totals.rows[0]?.total ?? 0,
+    totalAdditionalFeeAbsorbed: totals.rows[0]?.absorbed ?? "0",
+    byReason: byReason.rows,
+  };
+}

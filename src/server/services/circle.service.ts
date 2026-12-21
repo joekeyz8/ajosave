@@ -5,6 +5,29 @@ import type { CreateCircleInput } from "@/types/schemas";
 import { transaction, query } from "@/lib/db";
 import { getFiatPerUsdc } from "@/lib/fx";
 
+export type PauseReason =
+  | "dispute"
+  | "admin_review"
+  | "fraud_investigation"
+  | "member_request"
+  | "other";
+
+export const PAUSE_REASONS: readonly PauseReason[] = [
+  "dispute",
+  "admin_review",
+  "fraud_investigation",
+  "member_request",
+  "other",
+] as const;
+
+export interface PauseCircleResult {
+  circle: Circle;
+  reason: PauseReason;
+  reasonNote?: string;
+  pausedBy: string;
+  pausedAt: Date;
+}
+
 // Use live FX feed for exchange rate conversions
 export const ngnToUsdc = async (ngn: number) => {
   const ngnPerUsdc = await getFiatPerUsdc("NGN");
@@ -468,6 +491,237 @@ export async function updateCircleStatus(id: string, status: CircleStatus): Prom
     new Date(),
     id,
   ]);
+}
+
+/**
+ * Return the user IDs of all active members of a circle.
+ * Used to fan out notifications (e.g. pause / resume announcements).
+ */
+export async function getActiveMemberUserIds(circleId: string): Promise<string[]> {
+  const result = await query<{ user_id: string }>(
+    `SELECT DISTINCT user_id
+     FROM members
+     WHERE circle_id = $1 AND status = 'active' AND deleted_at IS NULL`,
+    [circleId]
+  );
+  return result.rows.map((row) => row.user_id);
+}
+
+/**
+ * Pause a circle (admin action, e.g. during a dispute or admin review).
+ *
+ * - Only circles in an active state can be paused.
+ * - Records the pause state, reason, note and acting admin on the circle row
+ *   (columns added by the `add-circle-pause` migration).
+ * - Appends a `circle_paused` entry to the circle timeline.
+ * - Returns the updated circle along with pause metadata so the caller can
+ *   notify members.
+ */
+export async function pauseCircle(
+  circleId: string,
+  reason: PauseReason,
+  adminId: string,
+  reasonNote?: string
+): Promise<PauseCircleResult> {
+  if (!PAUSE_REASONS.includes(reason)) {
+    throw new Error(`Invalid pause reason: ${reason}`);
+  }
+
+  return await transaction(async (q) => {
+    const circleRow = await q<{
+      id: string;
+      name: string;
+      creator_id: string;
+      contribution_usdc: string;
+      contribution_fiat: number;
+      contribution_currency: string;
+      contribution_ngn: number;
+      circle_type: string;
+      max_members: number;
+      cycle_frequency: string;
+      status: string;
+      contract_id: string | null;
+      current_cycle: number;
+      next_payout_at: Date | null;
+      payout_method: string;
+      grace_period_hours: number;
+      randomization_seed: string | null;
+      paused_at: Date | null;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `SELECT * FROM circles WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+      [circleId]
+    );
+
+    if (circleRow.rowCount === 0) throw new Error("Circle not found");
+
+    const row = circleRow.rows[0];
+
+    if (row.paused_at !== null) {
+      throw new Error("Circle is already paused");
+    }
+
+    if (row.status !== "active") {
+      throw new Error(`Only active circles can be paused (status: ${row.status})`);
+    }
+
+    const now = new Date();
+    const trimmedNote = reasonNote?.trim() || null;
+
+    await q(
+      `UPDATE circles
+       SET status = 'paused',
+           paused_at = $2,
+           pause_reason = $3,
+           pause_reason_note = $4,
+           paused_by = $5,
+           updated_at = $2
+       WHERE id = $1`,
+      [circleId, now, reason, trimmedNote, adminId]
+    );
+
+    await q(
+      `INSERT INTO circle_timeline (id, circle_id, event_type, actor_id, metadata, created_at)
+       VALUES ($1, $2, 'circle_paused', $3, $4, $5)`,
+      [
+        randomUUID(),
+        circleId,
+        adminId,
+        JSON.stringify({ reason, note: trimmedNote }),
+        now,
+      ]
+    );
+
+    logger.info({ circleId, adminId, reason }, "Circle paused by admin");
+
+    const circle: Circle = {
+      id: row.id,
+      name: row.name,
+      creatorId: row.creator_id,
+      contributionUsdc: row.contribution_usdc,
+      contributionFiat: row.contribution_fiat ?? row.contribution_ngn,
+      contributionCurrency: (row.contribution_currency as Circle["contributionCurrency"]) ?? "NGN",
+      contributionNgn: row.contribution_ngn,
+      circleType: (row.circle_type as Circle["circleType"]) ?? "public",
+      maxMembers: row.max_members,
+      cycleFrequency: row.cycle_frequency as Circle["cycleFrequency"],
+      status: "paused",
+      contractId: row.contract_id ?? undefined,
+      currentCycle: row.current_cycle,
+      nextPayoutAt: row.next_payout_at ?? undefined,
+      payoutMethod: (row.payout_method as Circle["payoutMethod"]) ?? "fixed",
+      gracePeriodHours: row.grace_period_hours ?? 24,
+      randomizationSeed: row.randomization_seed ?? undefined,
+      createdAt: row.created_at,
+      updatedAt: now,
+    };
+
+    return {
+      circle,
+      reason,
+      reasonNote: trimmedNote ?? undefined,
+      pausedBy: adminId,
+      pausedAt: now,
+    };
+  });
+}
+
+/**
+ * Resume a previously paused circle (admin action).
+ *
+ * - Only paused circles can be resumed.
+ * - Clears the pause metadata and restores the circle to `active`.
+ * - Appends a `circle_resumed` entry to the circle timeline.
+ * - Returns the updated circle so the caller can notify members.
+ */
+export async function resumeCircle(circleId: string, adminId: string): Promise<Circle> {
+  return await transaction(async (q) => {
+    const circleRow = await q<{
+      id: string;
+      name: string;
+      creator_id: string;
+      contribution_usdc: string;
+      contribution_fiat: number;
+      contribution_currency: string;
+      contribution_ngn: number;
+      circle_type: string;
+      max_members: number;
+      cycle_frequency: string;
+      status: string;
+      contract_id: string | null;
+      current_cycle: number;
+      next_payout_at: Date | null;
+      payout_method: string;
+      grace_period_hours: number;
+      randomization_seed: string | null;
+      paused_at: Date | null;
+      pause_reason: string | null;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `SELECT * FROM circles WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+      [circleId]
+    );
+
+    if (circleRow.rowCount === 0) throw new Error("Circle not found");
+
+    const row = circleRow.rows[0];
+
+    if (row.status !== "paused" && row.paused_at === null) {
+      throw new Error(`Circle is not paused (status: ${row.status})`);
+    }
+
+    const now = new Date();
+
+    await q(
+      `UPDATE circles
+       SET status = 'active',
+           paused_at = NULL,
+           pause_reason = NULL,
+           pause_reason_note = NULL,
+           paused_by = NULL,
+           updated_at = $2
+       WHERE id = $1`,
+      [circleId, now]
+    );
+
+    await q(
+      `INSERT INTO circle_timeline (id, circle_id, event_type, actor_id, metadata, created_at)
+       VALUES ($1, $2, 'circle_resumed', $3, $4, $5)`,
+      [
+        randomUUID(),
+        circleId,
+        adminId,
+        JSON.stringify({ previousReason: row.pause_reason }),
+        now,
+      ]
+    );
+
+    logger.info({ circleId, adminId }, "Circle resumed by admin");
+
+    return {
+      id: row.id,
+      name: row.name,
+      creatorId: row.creator_id,
+      contributionUsdc: row.contribution_usdc,
+      contributionFiat: row.contribution_fiat ?? row.contribution_ngn,
+      contributionCurrency: (row.contribution_currency as Circle["contributionCurrency"]) ?? "NGN",
+      contributionNgn: row.contribution_ngn,
+      circleType: (row.circle_type as Circle["circleType"]) ?? "public",
+      maxMembers: row.max_members,
+      cycleFrequency: row.cycle_frequency as Circle["cycleFrequency"],
+      status: "active",
+      contractId: row.contract_id ?? undefined,
+      currentCycle: row.current_cycle,
+      nextPayoutAt: row.next_payout_at ?? undefined,
+      payoutMethod: (row.payout_method as Circle["payoutMethod"]) ?? "fixed",
+      gracePeriodHours: row.grace_period_hours ?? 24,
+      randomizationSeed: row.randomization_seed ?? undefined,
+      createdAt: row.created_at,
+      updatedAt: now,
+    };
+  });
 }
 
 /**
