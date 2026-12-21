@@ -36,6 +36,56 @@ sequenceDiagram
   W->>DB: Update contribution tx_hash on-chain
 ```
 
+> **Review status:** This diagram is pending review by the backend lead.
+
+## 1.1 Error Paths & Failure Handling
+
+The diagram below expands the failure branches of the flow above: webhook signature verification failure, webhook replay prevention, worker retry/exhaustion, and on-chain contract failure.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant PS as Paystack API
+  participant BE as Backend API (Next.js)
+  participant DB as PostgreSQL
+  participant W as Stellar Worker
+  participant SC as Stellar Smart Contract
+
+  Note over PS,BE: Webhook signature verification
+  PS->>BE: POST /api/v1/webhooks/paystack (event + x-paystack-signature)
+  alt Signature missing or invalid
+    BE->>BE: HMAC-SHA512 verification fails
+    BE-->>PS: 401 Unauthorized (event rejected, no DB writes)
+  else Signature valid
+    BE->>DB: Check processed_webhooks for event id / reference
+    alt Event already processed (replay)
+      BE-->>PS: 200 OK (idempotent no-op)
+    else First delivery
+      BE->>DB: Record processed_webhooks entry
+      BE->>DB: Update contribution status = 'confirmed'
+      BE->>W: Enqueue Stellar transaction task
+      BE-->>PS: 200 OK
+    end
+  end
+
+  Note over W,SC: USDC transfer & worker retries
+  W->>DB: Claim queued task (status = 'processing')
+  W->>SC: Execute lock_usdc / pay_contribution on-chain
+  alt Contract call succeeds
+    SC-->>W: Transaction success + tx hash
+    W->>DB: Update contribution tx_hash, status = 'completed'
+  else Transient failure (network / RPC timeout)
+    SC-->>W: Error / timeout
+    W->>DB: Increment attempt count, status = 'retrying'
+    Note over W: Exponential backoff, retried up to max attempts
+    W->>SC: Retry lock_usdc / pay_contribution
+  else Contract failure (revert / insufficient balance / invalid args)
+    SC-->>W: Revert with error code
+    W->>DB: Mark contribution status = 'failed', store error reason
+    Note over W,DB: Manual reconciliation / support follow-up required
+  end
+```
+
 ## 2. Technical Details & Architecture
 
 ### Exchange Rate Source

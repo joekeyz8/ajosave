@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Input } from "@/components/ui/Input";
@@ -66,6 +67,17 @@ export function DisputeForm({ circleId, contributionId, memberId, onSuccess }: D
   return (
     <form onSubmit={handleSubmit} className={styles.form}>
       <h3 className={styles.title}>{t("title")}</h3>
+
+      <p className={styles.hint}>
+        <Link
+          href="/docs/dispute-resolution-guide"
+          target="_blank"
+          rel="noopener noreferrer"
+          className={styles.learnMore}
+        >
+          {t("learnMore")}
+        </Link>
+      </p>
 
       <div className={styles.field}>
         <label htmlFor="type" className={styles.label}>{t("typeLabel")} *</label>
