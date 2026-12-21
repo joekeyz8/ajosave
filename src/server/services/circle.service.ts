@@ -1,9 +1,10 @@
 import logger from "@/lib/logger";
-import { randomUUID } from "crypto";
+import { randomBytes, randomUUID } from "crypto";
 import type { Circle, Member, CircleStatus, CircleFilters } from "@/types";
 import type { CreateCircleInput } from "@/types/schemas";
 import { transaction, query } from "@/lib/db";
 import { getFiatPerUsdc } from "@/lib/fx";
+import { logAuditAction } from "@/server/services/audit.service";
 
 // Use live FX feed for exchange rate conversions
 export const ngnToUsdc = async (ngn: number) => {
@@ -291,7 +292,8 @@ export async function getCirclesByUser(userId: string): Promise<Circle[]> {
 export async function joinCircle(
   circleId: string,
   userId: string,
-  _isInvited?: boolean
+  _isInvited?: boolean,
+  inviteToken?: string
 ): Promise<Member> {
   return await transaction(async (q) => {
     // Lock the circle row for the duration of this transaction so that
@@ -309,6 +311,27 @@ export async function joinCircle(
        FOR UPDATE`,
       [circleId]
     );
+
+    // If an invite token was supplied, validate and consume it atomically
+    // within the same transaction as the membership insert.
+    if (inviteToken) {
+      const validation = await consumeInviteToken(inviteToken, userId, q);
+      if (!validation.valid) {
+        if (validation.reason === "expired") {
+          throw new Error("This invite link has expired");
+        }
+        if (validation.reason === "used") {
+          throw new Error("This invite link has already been used");
+        }
+        if (validation.reason === "revoked") {
+          throw new Error("This invite link has been revoked");
+        }
+        throw new Error("This invite link is invalid");
+      }
+      if (validation.circleId !== circleId) {
+        throw new Error("This invite link is for a different circle");
+      }
+    }
 
     if (circleRow.rowCount === 0) {
       throw new Error("Circle not found");
@@ -547,6 +570,13 @@ export async function deleteCircle(circleId: string, requesterId: string): Promi
       [now, circleId]
     );
 
+    // Cascade: revoke any outstanding invite tokens for this circle.
+    await q(
+      `UPDATE invite_tokens SET revoked_at = $1
+       WHERE circle_id = $2 AND revoked_at IS NULL`,
+      [now, circleId]
+    );
+
     return {
       id: row.id,
       name: row.name,
@@ -600,4 +630,270 @@ function computeNextPayoutDate(frequency: Circle["cycleFrequency"]): Date {
   else if (frequency === "biweekly") d.setDate(d.getDate() + 14);
   else d.setMonth(d.getMonth() + 1);
   return d;
+}
+
+// ─── Invite tokens (issue #561) ────────────────────────────────────────────
+
+export interface InviteToken {
+  token: string;
+  circleId: string;
+  createdBy: string;
+  multiUse: boolean;
+  expiresAt: Date;
+  usedAt: Date | null;
+  usedBy: string | null;
+  revokedAt: Date | null;
+  createdAt: Date;
+}
+
+export interface CreateInviteTokenOptions {
+  multiUse?: boolean;
+  expiresInHours?: number;
+}
+
+export interface InviteTokenValidation {
+  valid: boolean;
+  circleId?: string;
+  reason?: "not_found" | "expired" | "used" | "revoked";
+}
+
+const DEFAULT_INVITE_EXPIRY_HOURS = 72;
+
+function mapInviteTokenRow(row: {
+  token: string;
+  circle_id: string;
+  created_by: string;
+  multi_use: boolean;
+  expires_at: Date;
+  used_at: Date | null;
+  used_by: string | null;
+  revoked_at: Date | null;
+  created_at: Date;
+}): InviteToken {
+  return {
+    token: row.token,
+    circleId: row.circle_id,
+    createdBy: row.created_by,
+    multiUse: row.multi_use,
+    expiresAt: row.expires_at,
+    usedAt: row.used_at,
+    usedBy: row.used_by,
+    revokedAt: row.revoked_at,
+    createdAt: row.created_at,
+  };
+}
+
+/**
+ * Generate an invite token for a circle. Only the circle creator (admin) may
+ * create tokens. Multi-use tokens remain valid until expiry or revocation;
+ * one-time tokens are consumed on first successful join.
+ */
+export async function createInviteToken(
+  circleId: string,
+  createdBy: string,
+  options: CreateInviteTokenOptions = {}
+): Promise<InviteToken> {
+  const circleRow = await query<{ id: string; creator_id: string; deleted_at: Date | null }>(
+    `SELECT id, creator_id, deleted_at FROM circles WHERE id = $1`,
+    [circleId]
+  );
+
+  if (circleRow.rowCount === 0 || circleRow.rows[0].deleted_at !== null) {
+    throw new Error("Circle not found");
+  }
+
+  if (circleRow.rows[0].creator_id !== createdBy) {
+    throw new Error("Only the circle admin can create invite links");
+  }
+
+  const multiUse = options.multiUse === true;
+  const expiresInHours =
+    options.expiresInHours && options.expiresInHours > 0
+      ? options.expiresInHours
+      : DEFAULT_INVITE_EXPIRY_HOURS;
+
+  const token = randomBytes(32).toString("hex");
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + expiresInHours * 60 * 60 * 1000);
+
+  await query(
+    `INSERT INTO invite_tokens (token, circle_id, created_by, multi_use, expires_at, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [token, circleId, createdBy, multiUse, expiresAt, now]
+  );
+
+  await logAuditAction({
+    action: "INVITE_TOKEN_CREATE",
+    actorId: createdBy,
+    targetType: "circle",
+    targetId: circleId,
+    metadata: { multiUse, expiresAt: expiresAt.toISOString() },
+  });
+
+  return {
+    token,
+    circleId,
+    createdBy,
+    multiUse,
+    expiresAt,
+    usedAt: null,
+    usedBy: null,
+    revokedAt: null,
+    createdAt: now,
+  };
+}
+
+/**
+ * Validate an invite token without consuming it. Distinguishes between
+ * not-found, revoked, expired and already-used tokens so the UI can show a
+ * friendly, specific error message.
+ */
+export async function validateInviteToken(token: string): Promise<InviteTokenValidation> {
+  const result = await query<{
+    token: string;
+    circle_id: string;
+    created_by: string;
+    multi_use: boolean;
+    expires_at: Date;
+    used_at: Date | null;
+    used_by: string | null;
+    revoked_at: Date | null;
+    created_at: Date;
+  }>(
+    `SELECT token, circle_id, created_by, multi_use, expires_at,
+            used_at, used_by, revoked_at, created_at
+     FROM invite_tokens
+     WHERE token = $1`,
+    [token]
+  );
+
+  if (result.rowCount === 0) {
+    return { valid: false, reason: "not_found" };
+  }
+
+  const row = result.rows[0];
+
+  if (row.revoked_at !== null) {
+    return { valid: false, circleId: row.circle_id, reason: "revoked" };
+  }
+
+  if (new Date(row.expires_at).getTime() <= Date.now()) {
+    return { valid: false, circleId: row.circle_id, reason: "expired" };
+  }
+
+  if (!row.multi_use && row.used_at !== null) {
+    return { valid: false, circleId: row.circle_id, reason: "used" };
+  }
+
+  return { valid: true, circleId: row.circle_id };
+}
+
+/**
+ * Consume an invite token for a user. One-time tokens are marked as used;
+ * multi-use tokens stay usable until expiry or revocation. Must be called
+ * inside the join flow so that token consumption and membership creation are
+ * atomic.
+ */
+export async function consumeInviteToken(
+  token: string,
+  userId: string,
+  q?: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<{ rows: T[]; rowCount: number | null }>
+): Promise<InviteTokenValidation> {
+  const exec = q ?? query;
+
+  const result = await exec<{
+    token: string;
+    circle_id: string;
+    multi_use: boolean;
+    expires_at: Date;
+    used_at: Date | null;
+    revoked_at: Date | null;
+  }>(
+    `SELECT token, circle_id, multi_use, expires_at, used_at, revoked_at
+     FROM invite_tokens
+     WHERE token = $1
+     FOR UPDATE`,
+    [token]
+  );
+
+  if (result.rowCount === 0) {
+    return { valid: false, reason: "not_found" };
+  }
+
+  const row = result.rows[0];
+
+  if (row.revoked_at !== null) {
+    return { valid: false, circleId: row.circle_id, reason: "revoked" };
+  }
+
+  if (new Date(row.expires_at).getTime() <= Date.now()) {
+    return { valid: false, circleId: row.circle_id, reason: "expired" };
+  }
+
+  if (!row.multi_use && row.used_at !== null) {
+    return { valid: false, circleId: row.circle_id, reason: "used" };
+  }
+
+  const now = new Date();
+  if (row.multi_use) {
+    await exec(
+      `UPDATE invite_tokens
+       SET use_count = COALESCE(use_count, 0) + 1, last_used_at = $2, last_used_by = $3
+       WHERE token = $1`,
+      [token, now, userId]
+    );
+  } else {
+    await exec(
+      `UPDATE invite_tokens
+       SET used_at = $2, used_by = $3, use_count = COALESCE(use_count, 0) + 1, last_used_at = $2, last_used_by = $3
+       WHERE token = $1`,
+      [token, now, userId]
+    );
+  }
+
+  await logAuditAction({
+    action: "INVITE_TOKEN_USE",
+    actorId: userId,
+    targetType: "circle",
+    targetId: row.circle_id,
+    metadata: { multiUse: row.multi_use },
+  });
+
+  return { valid: true, circleId: row.circle_id };
+}
+
+/**
+ * Revoke an invite token. Only the circle admin (creator) may revoke.
+ */
+export async function revokeInviteToken(token: string, actorId: string): Promise<void> {
+  const result = await query<{ circle_id: string; creator_id: string }>(
+    `SELECT it.circle_id, c.creator_id
+     FROM invite_tokens it
+     JOIN circles c ON c.id = it.circle_id
+     WHERE it.token = $1`,
+    [token]
+  );
+
+  if (result.rowCount === 0) {
+    throw new Error("Invite token not found");
+  }
+
+  const row = result.rows[0];
+
+  if (row.creator_id !== actorId) {
+    throw new Error("Only the circle admin can revoke invite links");
+  }
+
+  await query(
+    `UPDATE invite_tokens SET revoked_at = $2 WHERE token = $1 AND revoked_at IS NULL`,
+    [token, new Date()]
+  );
+
+  await logAuditAction({
+    action: "INVITE_TOKEN_REVOKE",
+    actorId,
+    targetType: "circle",
+    targetId: row.circle_id,
+    metadata: {},
+  });
 }

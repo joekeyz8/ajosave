@@ -1,10 +1,29 @@
 import logger from "@/lib/logger";
 import { query, transaction } from "@/lib/db";
 import { decrypt, hmacIndex } from "@/lib/encryption";
+import { logAuditAction, AuditAction, AuditTargetType } from "@/server/services/audit.service";
+import { resolveDispute as resolveDisputeInService } from "@/server/services/dispute.service";
 import type { Circle, Member, Payout, ContributionStatus } from "@/types";
 
 export interface AdminCircleRow extends Circle {
   memberCount: number;
+}
+
+export interface CursorPaginationResult<T> {
+  items: T[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+function buildCursorResult<T>(
+  rows: T[],
+  limit: number,
+  encodeCursor: (row: T) => string
+): CursorPaginationResult<T> {
+  const hasMore = rows.length > limit;
+  const items = hasMore ? rows.slice(0, limit) : rows;
+  const nextCursor = hasMore && items.length > 0 ? encodeCursor(items[items.length - 1]) : null;
+  return { items, nextCursor, hasMore };
 }
 
 export interface AdminPayoutRow extends Payout {
@@ -127,6 +146,15 @@ export async function adminListCircles(
 }
 
 /**
+ * Alias used by the admin dashboard: list circles.
+ */
+export async function listCircles(
+  params: AdminListCirclesParams = {}
+): Promise<CursorPaginationResult<AdminCircleRow>> {
+  return adminListCircles(params) as Promise<CursorPaginationResult<AdminCircleRow>>;
+}
+
+/**
  * List soft-deleted circles (admin only).
  */
 export async function adminListDeletedCircles(): Promise<AdminCircleRow[]> {
@@ -134,7 +162,9 @@ export async function adminListDeletedCircles(): Promise<AdminCircleRow[]> {
     `SELECT
        c.id, c.name, c.creator_id as "creatorId",
        c.contribution_usdc as "contributionUsdc",
-       c.contribution_ngn as "contributionNgn",
+       c.contribution_fiat as "contributionFiat",
+       c.contribution_currency as "contributionCurrency",
+       c.circle_type as "circleType",
        c.max_members as "maxMembers",
        c.cycle_frequency as "cycleFrequency",
        c.status, c.contract_id as "contractId",
@@ -154,13 +184,249 @@ export async function adminListDeletedCircles(): Promise<AdminCircleRow[]> {
 }
 
 /**
+ * Alias used by the admin dashboard: list deleted circles.
+ */
+export async function listDeletedCircles() {
+  return adminListDeletedCircles();
+}
+
+/**
  * Soft-delete a user by setting deleted_at (admin only).
  */
-export async function adminSoftDeleteUser(userId: string): Promise<void> {
+export async function adminSoftDeleteUser(userId: string, adminId?: string): Promise<void> {
   await query(
     "UPDATE users SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL",
     [userId]
   );
+  if (adminId) {
+    await logAuditAction({
+      actorId: adminId,
+      action: AuditAction.ACCOUNT_SUSPENSION,
+      targetType: AuditTargetType.USER,
+      targetId: userId,
+      metadata: { operation: "soft_delete" },
+    });
+  }
+}
+
+/**
+ * Alias used by the admin dashboard: soft-delete a user.
+ */
+export async function softDeleteUser(userId: string, adminId?: string) {
+  return adminSoftDeleteUser(userId, adminId);
+}
+
+// ─── Circle Admin: Aggregated Listing ─────────────────────────────────────────
+
+export interface AdminCircleAggregateRow extends AdminCircleRow {
+  totalContributedUsdc: string;
+  totalSavedUsdc: string;
+  totalPayoutsUsdc: string;
+  activeMemberCount: number;
+}
+
+/**
+ * List all circles with status, member count and a financial summary
+ * (total contributed, total saved, total paid out) for the admin dashboard.
+ */
+export async function listCirclesWithAggregates(
+  params: AdminListCirclesParams = {}
+): Promise<CursorPaginationResult<AdminCircleAggregateRow>> {
+  const {
+    cursor,
+    limit: rawLimit = 50,
+    includeDeleted = false,
+  } = params;
+
+  const limit = Math.min(Math.max(1, rawLimit), 200);
+  const values: unknown[] = [includeDeleted];
+  let cursorClause = "";
+
+  if (cursor) {
+    const pipeIdx = cursor.lastIndexOf("|");
+    const cursorCreatedAt = pipeIdx !== -1 ? cursor.slice(0, pipeIdx) : cursor;
+    const cursorId = pipeIdx !== -1 ? cursor.slice(pipeIdx + 1) : "";
+
+    values.push(cursorCreatedAt);
+    values.push(cursorId);
+    cursorClause = `AND (c.created_at < $${values.length - 1}::timestamptz OR (c.created_at = $${values.length - 1}::timestamptz AND c.id < $${values.length}))`;
+  }
+
+  values.push(limit + 1);
+  const limitPlaceholder = `$${values.length}`;
+
+  const { rows } = await query<AdminCircleAggregateRow>(
+    `SELECT
+       c.id, c.name, c.creator_id as "creatorId",
+       c.contribution_usdc as "contributionUsdc",
+       c.contribution_fiat as "contributionFiat",
+       c.contribution_currency as "contributionCurrency",
+       c.circle_type as "circleType",
+       c.max_members as "maxMembers",
+       c.cycle_frequency as "cycleFrequency",
+       c.status, c.contract_id as "contractId",
+       c.current_cycle as "currentCycle",
+       c.next_payout_at as "nextPayoutAt",
+       c.created_at as "createdAt",
+       c.updated_at as "updatedAt",
+       c.deleted_at as "deletedAt",
+       COUNT(DISTINCT m.id)::int AS "memberCount",
+       COUNT(DISTINCT m.id) FILTER (WHERE m.status = 'active')::int AS "activeMemberCount",
+       COALESCE(SUM(DISTINCT 0), 0)::text AS "totalContributedUsdc",
+       COALESCE((
+         SELECT SUM(ct.amount_usdc) FROM contributions ct
+         WHERE ct.circle_id = c.id AND ct.status = 'confirmed'
+       ), 0)::text AS "totalSavedUsdc",
+       COALESCE((
+         SELECT SUM(p.amount_usdc) FROM payouts p
+         WHERE p.circle_id = c.id
+       ), 0)::text AS "totalPayoutsUsdc"
+     FROM circles c
+     LEFT JOIN members m ON m.circle_id = c.id
+     WHERE ($1::boolean = true OR c.deleted_at IS NULL)
+     ${cursorClause}
+     GROUP BY c.id
+     ORDER BY c.created_at DESC, c.id DESC
+     LIMIT ${limitPlaceholder}`,
+    values
+  );
+
+  return buildCursorResult(rows, limit, (row) =>
+    `${(row.createdAt as unknown as Date).toISOString()}|${row.id}`
+  );
+}
+
+// ─── Circle Admin: Lifecycle Controls ─────────────────────────────────────────
+
+async function updateCircleStatus(
+  circleId: string,
+  nextStatus: "paused" | "active" | "cancelled",
+  allowedFrom: string[],
+  adminId: string,
+  action: AuditAction
+): Promise<{ id: string; status: string }> {
+  const updated = await transaction(async (q) => {
+    const { rows } = await q<{ id: string; status: string }>(
+      "SELECT id, status FROM circles WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+      [circleId]
+    );
+    const circle = rows[0];
+    if (!circle) throw new Error("Circle not found");
+    if (!allowedFrom.includes(circle.status)) {
+      throw new Error(`Cannot transition circle from '${circle.status}' to '${nextStatus}'`);
+    }
+    const { rows: updatedRows } = await q<{ id: string; status: string }>(
+      "UPDATE circles SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING id, status",
+      [nextStatus, circleId]
+    );
+    return updatedRows[0];
+  });
+
+  await logAuditAction({
+    actorId: adminId,
+    action,
+    targetType: AuditTargetType.CIRCLE,
+    targetId: circleId,
+    metadata: { allowedFrom, newStatus: nextStatus },
+  });
+
+  return updated;
+}
+
+/**
+ * Pause an active circle (admin only).
+ */
+export async function pauseCircle(
+  circleId: string,
+  adminId: string
+): Promise<{ id: string; status: string }> {
+  return updateCircleStatus(
+    circleId,
+    "paused",
+    ["active"],
+    adminId,
+    AuditAction.CIRCLE_PAUSE
+  );
+}
+
+/**
+ * Resume a paused circle (admin only).
+ */
+export async function resumeCircle(
+  circleId: string,
+  adminId: string
+): Promise<{ id: string; status: string }> {
+  return updateCircleStatus(
+    circleId,
+    "active",
+    ["paused"],
+    adminId,
+    AuditAction.CIRCLE_RESUME
+  );
+}
+
+/**
+ * Cancel a circle (admin only).
+ */
+export async function cancelCircle(
+  circleId: string,
+  adminId: string
+): Promise<{ id: string; status: string }> {
+  return updateCircleStatus(
+    circleId,
+    "cancelled",
+    ["open", "active", "paused"],
+    adminId,
+    AuditAction.CIRCLE_CANCEL
+  );
+}
+
+// ─── Dispute Admin ────────────────────────────────────────────────────────────
+
+/**
+ * Resolve a dispute (admin only). Delegates to dispute.service and logs an
+ * audit entry for the resolution.
+ */
+export async function resolveDispute(
+  disputeId: string,
+  status: "resolved" | "rejected",
+  resolutionNotes: string,
+  resolvedBy: string,
+  txHash?: string,
+  contributionId?: string
+): Promise<unknown> {
+  const result = await resolveDisputeInService(
+    disputeId,
+    status,
+    resolutionNotes,
+    resolvedBy,
+    txHash,
+    contributionId
+  );
+
+  await logAuditAction({
+    actorId: resolvedBy,
+    action: AuditAction.DISPUTE_RESOLUTION,
+    targetType: AuditTargetType.DISPUTE,
+    targetId: disputeId,
+    metadata: { status, resolutionNotes, txHash, contributionId },
+  });
+
+  return result;
+}
+
+/**
+ * Alias used by the admin dashboard: resolve a dispute.
+ */
+export async function adminResolveDispute(
+  disputeId: string,
+  status: "resolved" | "rejected",
+  resolutionNotes: string,
+  resolvedBy: string,
+  txHash?: string,
+  contributionId?: string
+) {
+  return resolveDispute(disputeId, status, resolutionNotes, resolvedBy, txHash, contributionId);
 }
 
 /**
@@ -191,8 +457,9 @@ export async function adminListUsers(search?: string): Promise<{ id: string; dis
     `SELECT id, display_name as "displayName", phone, email, role,
             reputation_score as "reputationScore", created_at as "createdAt", deleted_at as "deletedAt"
      FROM users
-     WHERE deleted_at IS NULL
-     ORDER BY created_at DESC LIMIT 200`
+     ${where}
+     ORDER BY created_at DESC LIMIT 200`,
+    params
   );
   // Decrypt PII fields before returning to caller
   return rows.map((row) => ({
@@ -200,6 +467,13 @@ export async function adminListUsers(search?: string): Promise<{ id: string; dis
     phone: row.phone && !row.phone.startsWith("deleted-") ? (() => { try { return decrypt(row.phone); } catch { return row.phone; } })() : row.phone,
     email: row.email ? (() => { try { return decrypt(row.email!); } catch { return row.email; } })() : null,
   }));
+}
+
+/**
+ * Alias used by the admin dashboard: list users with optional search.
+ */
+export async function listUsers(search?: string) {
+  return adminListUsers(search);
 }
 
 /**
@@ -230,6 +504,13 @@ export async function adminGetPlatformStats(): Promise<{
 }
 
 /**
+ * Alias used by the admin dashboard: platform stats.
+ */
+export async function getPlatformStats() {
+  return adminGetPlatformStats();
+}
+
+/**
  * List all payouts across all circles, joined with circle name and recipient user id.
  */
 export async function adminListPayouts(): Promise<AdminPayoutRow[]> {
@@ -249,6 +530,13 @@ export async function adminListPayouts(): Promise<AdminPayoutRow[]> {
      ORDER BY p.paid_at DESC`
   );
   return rows;
+}
+
+/**
+ * Alias used by the admin dashboard: list payouts.
+ */
+export async function listPayouts() {
+  return adminListPayouts();
 }
 
 // ─── Circle Admin: Member Contribution Status ─────────────────────────────────
@@ -334,6 +622,13 @@ export async function adminGetCircleMemberContributions(
   }));
 }
 
+/**
+ * Alias used by the admin dashboard: circle member contributions.
+ */
+export async function getCircleMemberContributions(circleId: string) {
+  return adminGetCircleMemberContributions(circleId);
+}
+
 // ─── Circle Admin: Remove Member ──────────────────────────────────────────────
 
 /**
@@ -344,7 +639,8 @@ export async function adminGetCircleMemberContributions(
  */
 export async function adminRemoveMember(
   circleId: string,
-  memberId: string
+  memberId: string,
+  adminId?: string
 ): Promise<void> {
   await transaction(async (q) => {
     // Lock the circle row
@@ -385,6 +681,23 @@ export async function adminRemoveMember(
       await q("UPDATE members SET position = $1 WHERE id = $2", [i + 1, remaining[i].id]);
     }
   });
+
+  if (adminId) {
+    await logAuditAction({
+      actorId: adminId,
+      action: AuditAction.ADMIN_OVERRIDE,
+      targetType: AuditTargetType.CIRCLE,
+      targetId: circleId,
+      metadata: { operation: "remove_member", memberId },
+    });
+  }
+}
+
+/**
+ * Alias used by the admin dashboard: remove a member.
+ */
+export async function removeMember(circleId: string, memberId: string, adminId?: string) {
+  return adminRemoveMember(circleId, memberId, adminId);
 }
 
 // ─── Circle Admin: Manual Payout Trigger ─────────────────────────────────────
@@ -420,4 +733,101 @@ export async function adminGetPayoutRecipientKey(
     recipientName: row.displayName,
     cycleNumber: row.cycleNumber,
   };
+}
+
+/**
+ * Alias used by the admin dashboard: payout recipient key.
+ */
+export async function getPayoutRecipientKey(circleId: string) {
+  return adminGetPayoutRecipientKey(circleId);
+}
+
+// ─── Analytics ────────────────────────────────────────────────────────────────
+
+export interface AdminAnalytics {
+  daily: Array<{ date: string; contributions: number; payouts: number; newUsers: number }>;
+  perCircle: Array<{
+    circleId: string;
+    circleName: string;
+    status: string;
+    memberCount: number;
+    totalContributedUsdc: string;
+    totalPayoutsUsdc: string;
+  }>;
+}
+
+/**
+ * Platform analytics for the admin dashboard: daily activity and per-circle
+ * financial summaries.
+ */
+export async function adminGetAnalytics(days = 30): Promise<AdminAnalytics> {
+  const clampedDays = Math.min(Math.max(1, days), 365);
+
+  const [dailyContrib, dailyPayouts, dailyUsers, perCircle] = await Promise.all([
+    query<{ date: string; count: number }>(
+      `SELECT TO_CHAR(DATE_TRUNC('day', created_at), 'YYYY-MM-DD') AS date, COUNT(*)::int AS count
+       FROM contributions
+       WHERE status = 'confirmed' AND created_at >= NOW() - ($1 || ' days')::interval
+       GROUP BY 1 ORDER BY 1 ASC`,
+      [clampedDays]
+    ),
+    query<{ date: string; count: number }>(
+      `SELECT TO_CHAR(DATE_TRUNC('day', paid_at), 'YYYY-MM-DD') AS date, COUNT(*)::int AS count
+       FROM payouts
+       WHERE paid_at >= NOW() - ($1 || ' days')::interval
+       GROUP BY 1 ORDER BY 1 ASC`,
+      [clampedDays]
+    ),
+    query<{ date: string; count: number }>(
+      `SELECT TO_CHAR(DATE_TRUNC('day', created_at), 'YYYY-MM-DD') AS date, COUNT(*)::int AS count
+       FROM users
+       WHERE created_at >= NOW() - ($1 || ' days')::interval
+       GROUP BY 1 ORDER BY 1 ASC`,
+      [clampedDays]
+    ),
+    query<{
+      circleId: string;
+      circleName: string;
+      status: string;
+      memberCount: number;
+      totalContributedUsdc: string;
+      totalPayoutsUsdc: string;
+    }>(
+      `SELECT
+         c.id AS "circleId",
+         c.name AS "circleName",
+         c.status,
+         COUNT(DISTINCT m.id)::int AS "memberCount",
+         COALESCE((SELECT SUM(ct.amount_usdc) FROM contributions ct WHERE ct.circle_id = c.id AND ct.status = 'confirmed'), 0)::text AS "totalContributedUsdc",
+         COALESCE((SELECT SUM(p.amount_usdc) FROM payouts p WHERE p.circle_id = c.id), 0)::text AS "totalPayoutsUsdc"
+       FROM circles c
+       LEFT JOIN members m ON m.circle_id = c.id
+       WHERE c.deleted_at IS NULL
+       GROUP BY c.id
+       ORDER BY c.created_at DESC
+       LIMIT 200`
+    ),
+  ]);
+
+  const dailyMap = new Map<string, { date: string; contributions: number; payouts: number; newUsers: number }>();
+  const ensure = (date: string) => {
+    if (!dailyMap.has(date)) {
+      dailyMap.set(date, { date, contributions: 0, payouts: 0, newUsers: 0 });
+    }
+    return dailyMap.get(date)!;
+  };
+  for (const r of dailyContrib.rows) ensure(r.date).contributions = r.count;
+  for (const r of dailyPayouts.rows) ensure(r.date).payouts = r.count;
+  for (const r of dailyUsers.rows) ensure(r.date).newUsers = r.count;
+
+  const daily = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+  return { daily, perCircle: perCircle.rows };
+}
+
+/**
+ * Alias used by the admin dashboard: analytics.
+ */
+export async function getAnalytics(days = 30) {
+  return adminGetAnalytics(days);
 }

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import styles from "./page.module.css";
 import type { ProfileData } from "@/app/api/v1/profile/route";
 import type { ReferralData } from "@/app/api/referral/route";
+import type { ReputationBreakdown } from "@/lib/reputation";
 
 export default function ProfilePage() {
   const { status } = useSession();
@@ -23,8 +24,9 @@ export default function ProfilePage() {
   const [applyingCode, setApplyingCode] = useState(false);
   const [copied, setCopied] = useState(false);
   type Cert = { circleId: string; circleName: string; cyclesCompleted: number; totalSavedUsdc: string; txHash: string; issuedAt: string };
-  const [certificates, setCertificates] = useState<Cert[]>([]);
   const [certificates, setCertificates] = useState<import("@/server/services/certificate.service").Certificate[]>([]);
+  const [reputation, setReputation] = useState<ReputationBreakdown | null>(null);
+  const [showReputationTooltip, setShowReputationTooltip] = useState(false);
 
   useEffect(() => {
     if (status === "unauthenticated") router.push("/auth/login");
@@ -53,6 +55,29 @@ export default function ProfilePage() {
       .then((r) => r.json())
       .then((json) => { if (json.success) setCertificates(json.data); })
       .catch(() => {});
+  }, [status]);
+
+  // Fetch reputation breakdown and keep it fresh after contributions
+  useEffect(() => {
+    if (status !== "authenticated") return;
+    let cancelled = false;
+    const loadReputation = () => {
+      fetch("/api/reputation")
+        .then((r) => r.json())
+        .then((json) => {
+          if (!cancelled && json.success) setReputation(json.data);
+        })
+        .catch(() => {});
+    };
+    loadReputation();
+    const onContribution = () => loadReputation();
+    window.addEventListener("contribution:confirmed", onContribution);
+    window.addEventListener("reputation:updated", onContribution);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("contribution:confirmed", onContribution);
+      window.removeEventListener("reputation:updated", onContribution);
+    };
   }, [status]);
 
   // Fetch USDC balance whenever the saved key changes
@@ -132,11 +157,14 @@ export default function ProfilePage() {
     );
   }
 
-  const { reputationScore, contributionStats } = profile;
+  const { contributionStats } = profile;
+  const reputationScore = reputation?.score ?? profile.reputationScore;
   const reputationLabel =
-    reputationScore >= 80 ? "Excellent" :
+    reputation?.level ??
+    (reputationScore >= 80 ? "Excellent" :
     reputationScore >= 60 ? "Good" :
-    reputationScore >= 40 ? "Fair" : "Building";
+    reputationScore >= 40 ? "Fair" : "Building");
+  const stars = Math.round((reputationScore / 100) * 5);
 
   return (
     <div className={styles.page}>
@@ -152,10 +180,58 @@ export default function ProfilePage() {
               <span className={styles.scoreMax}>/100</span>
             </div>
             <div className={styles.reputationMeta}>
-              <span className={styles.reputationLabel}>{reputationLabel}</span>
+              <span className={styles.reputationLabel}>
+                {reputationLabel}
+                <span
+                  className={styles.reputationInfo}
+                  role="button"
+                  tabIndex={0}
+                  aria-label="What affects my reputation score?"
+                  aria-expanded={showReputationTooltip}
+                  onClick={() => setShowReputationTooltip((v) => !v)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setShowReputationTooltip((v) => !v);
+                    }
+                  }}
+                >
+                  ⓘ
+                </span>
+              </span>
+              <div
+                className={styles.stars}
+                aria-label={`${stars} out of 5 stars`}
+                title={`${stars} / 5`}
+              >
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <span key={n} aria-hidden="true" style={{ opacity: n <= stars ? 1 : 0.25 }}>
+                    ★
+                  </span>
+                ))}
+              </div>
               <div className={styles.progressBar}>
                 <div className={styles.progressFill} style={{ width: `${reputationScore}%` }} />
               </div>
+              {showReputationTooltip && (
+                <div className={styles.reputationTooltip} role="tooltip">
+                  <p><strong>How your score is calculated</strong></p>
+                  <ul>
+                    <li>On-time contributions: +5 each</li>
+                    <li>Missed or defaulted contributions: −10 each</li>
+                    <li>Completed circles: bonus for each circle finished</li>
+                    <li>Inactivity: score decays after 180 days without contributions</li>
+                  </ul>
+                  {reputation?.factors && (
+                    <ul className={styles.reputationFactors}>
+                      <li>On-time: {reputation.factors.onTimeContributions}</li>
+                      <li>Missed: {reputation.factors.missedContributions}</li>
+                      <li>Circles completed: {reputation.factors.circlesCompleted}</li>
+                      <li>Decay: {reputation.factors.inactivityDecay}</li>
+                    </ul>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </section>
