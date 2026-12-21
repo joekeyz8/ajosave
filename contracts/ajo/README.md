@@ -4,6 +4,8 @@
 
 The contract manages the full lifecycle of a savings circle: member enrollment, per-cycle contributions, and automatic rotation payouts — all without a trusted intermediary.
 
+> **Contributing?** See the [Developer Guide](./DEVELOPER_GUIDE.md) for toolchain setup, build, test, testnet deploy, and CLI examples for every entry point. Related docs: [EVENTS.md](./EVENTS.md), [UPGRADE.md](./UPGRADE.md), [BENCHMARKS.md](./BENCHMARKS.md).
+
 ---
 
 ## Table of Contents
