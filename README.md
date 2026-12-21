@@ -60,6 +60,9 @@ Today this runs entirely on trust — no contracts, no guarantees, frequent frau
 | Database    | PostgreSQL                                       |
 | Cache/Queue | Redis                                            |
 
+Architectural decisions and the reasoning behind them are recorded as
+[Architecture Decision Records](docs/adr/README.md).
+
 ---
 
 ## Project Structure
@@ -140,6 +143,11 @@ cp .env.example .env.local
 npm run dev
 # → http://localhost:3000
 ```
+
+[`docs/environment-variables.md`](docs/environment-variables.md) is the canonical
+reference for every environment variable (required and optional, with
+descriptions and example values). The root [`.env.example`](.env.example) lists
+all of them with empty values — copy it and fill in your own.
 
 ### Smart Contract
 
