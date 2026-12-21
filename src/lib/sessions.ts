@@ -5,10 +5,12 @@
 import { query } from "./db";
 import { createHash } from "crypto";
 import type { NextRequest } from "next/server";
-import { getRedis } from "./redis";
+import { getRedis, redisKeys } from "./redis";
 
-const REVOKED_PREFIX = "session:revoked:";
-const REVOKED_TTL_SECONDS = 30 * 24 * 60 * 60; // outlives the longest session JWT
+// Key pattern, value type, TTL and safe-deletion guidance for the session
+// denylist are documented in docs/redis-data-model.md.
+// TTL is 30 days so the denylist entry outlives the longest session JWT.
+const REVOKED_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 /**
  * Add revoked token hashes to a Redis denylist so already-issued JWTs are rejected
@@ -19,7 +21,9 @@ export async function denylistTokenHashes(tokenHashes: string[]): Promise<void> 
   try {
     const redis = await getRedis();
     await Promise.all(
-      tokenHashes.map((h) => redis.set(`${REVOKED_PREFIX}${h}`, "1", { EX: REVOKED_TTL_SECONDS }))
+      tokenHashes.map((h) =>
+        redis.set(redisKeys.sessionRevoked(h), "1", { EX: REVOKED_TTL_SECONDS })
+      )
     );
   } catch (err) {
     console.error("[sessions] Failed to denylist revoked sessions:", err);
@@ -30,7 +34,7 @@ export async function denylistTokenHashes(tokenHashes: string[]): Promise<void> 
 export async function isSessionRevoked(tokenHash: string): Promise<boolean> {
   try {
     const redis = await getRedis();
-    if (await redis.get(`${REVOKED_PREFIX}${tokenHash}`)) return true;
+    if (await redis.get(redisKeys.sessionRevoked(tokenHash))) return true;
   } catch {
     // Redis unavailable: fall back to the database as source of truth
   }

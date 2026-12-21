@@ -25,6 +25,11 @@ interface ReminderPreferences {
   channels: string[];
 }
 
+interface PushPreferences {
+  enabled: boolean;
+  payoutDayReminders: boolean;
+}
+
 export default function SettingsPage() {
   const { data: session } = useSession();
   const { toast } = useToast();
@@ -34,6 +39,9 @@ export default function SettingsPage() {
   const [preferencesError, setPreferencesError] = useState<string | null>(null);
   const [smsSaving, setSmsSaving] = useState(false);
   const [emailSaving, setEmailSaving] = useState(false);
+  const [pushPreferences, setPushPreferences] = useState<PushPreferences | null>(null);
+  const [pushSaving, setPushSaving] = useState(false);
+  const [payoutReminderSaving, setPayoutReminderSaving] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionMessage, setSessionMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -51,13 +59,15 @@ export default function SettingsPage() {
     setPreferencesLoading(true);
     setPreferencesError(null);
     try {
-      const [profileResponse, reminderResponse] = await Promise.all([
+      const [profileResponse, reminderResponse, pushResponse] = await Promise.all([
         fetch("/api/v1/profile"),
         fetch("/api/user/reminder-preferences"),
+        fetch("/api/user/push-preferences"),
       ]);
-      const [profileJson, reminderJson] = await Promise.all([
+      const [profileJson, reminderJson, pushJson] = await Promise.all([
         profileResponse.json(),
         reminderResponse.json(),
+        pushResponse.json(),
       ]);
       if (!profileResponse.ok || !profileJson.success) {
         throw new Error(profileJson.error ?? "Failed to load notification preferences");
@@ -65,8 +75,12 @@ export default function SettingsPage() {
       if (!reminderResponse.ok || !reminderJson.success) {
         throw new Error(reminderJson.error ?? "Failed to load notification preferences");
       }
+      if (!pushResponse.ok || !pushJson.success) {
+        throw new Error(pushJson.error ?? "Failed to load notification preferences");
+      }
       setSmsEnabled(profileJson.data.smsNotificationsEnabled);
       setReminderPreferences(reminderJson.data);
+      setPushPreferences(pushJson.data);
     } catch (error) {
       setPreferencesError(error instanceof Error ? error.message : "Failed to load notification preferences");
     } finally {
@@ -221,6 +235,54 @@ export default function SettingsPage() {
     }
   };
 
+  const handleTogglePush = async (enabled: boolean) => {
+    if (!pushPreferences) return;
+    const previousPreferences = pushPreferences;
+    const nextPreferences = { ...previousPreferences, enabled };
+    setPushPreferences(nextPreferences);
+    setPushSaving(true);
+    try {
+      const res = await fetch("/api/user/push-preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(nextPreferences),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.error ?? "Failed to update push preferences");
+      setPushPreferences(json.data);
+      toast(`Push notifications ${enabled ? "enabled" : "disabled"}`, "success");
+    } catch (error) {
+      setPushPreferences(previousPreferences);
+      toast(error instanceof Error ? error.message : "Failed to update push preferences", "error");
+    } finally {
+      setPushSaving(false);
+    }
+  };
+
+  const handleTogglePayoutReminders = async (enabled: boolean) => {
+    if (!pushPreferences) return;
+    const previousPreferences = pushPreferences;
+    const nextPreferences = { ...previousPreferences, payoutDayReminders: enabled };
+    setPushPreferences(nextPreferences);
+    setPayoutReminderSaving(true);
+    try {
+      const res = await fetch("/api/user/push-preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(nextPreferences),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.error ?? "Failed to update payout reminders");
+      setPushPreferences(json.data);
+      toast(`Payout day reminders ${enabled ? "enabled" : "disabled"}`, "success");
+    } catch (error) {
+      setPushPreferences(previousPreferences);
+      toast(error instanceof Error ? error.message : "Failed to update payout reminders", "error");
+    } finally {
+      setPayoutReminderSaving(false);
+    }
+  };
+
   if (!session) {
     return (
       <div className={styles.container}>
@@ -281,6 +343,44 @@ export default function SettingsPage() {
                 onChange={(event) => handleToggleEmail(event.target.checked)}
                 disabled={emailSaving}
                 aria-checked={reminderPreferences?.channels.includes("email") ?? false}
+              />
+            </div>
+          </div>
+
+          <div className={styles.settingItem}>
+            <div className={styles.settingInfo}>
+              <h3 className={styles.settingName}>Push Notifications</h3>
+              <p className={styles.settingDesc}>
+                Receive in-app push notifications on this device (web browser and mobile app).
+              </p>
+            </div>
+            <div className={styles.settingControl}>
+              <Input
+                type="checkbox"
+                label="Push notifications"
+                checked={pushPreferences?.enabled ?? false}
+                onChange={(event) => handleTogglePush(event.target.checked)}
+                disabled={pushSaving || !pushPreferences}
+                aria-checked={pushPreferences?.enabled ?? false}
+              />
+            </div>
+          </div>
+
+          <div className={styles.settingItem}>
+            <div className={styles.settingInfo}>
+              <h3 className={styles.settingName}>Payout Day Reminders</h3>
+              <p className={styles.settingDesc}>
+                Get a push notification 24 hours before your scheduled payout and when your payout is processed.
+              </p>
+            </div>
+            <div className={styles.settingControl}>
+              <Input
+                type="checkbox"
+                label="Payout day reminders"
+                checked={pushPreferences?.payoutDayReminders ?? false}
+                onChange={(event) => handleTogglePayoutReminders(event.target.checked)}
+                disabled={payoutReminderSaving || !pushPreferences}
+                aria-checked={pushPreferences?.payoutDayReminders ?? false}
               />
             </div>
           </div>

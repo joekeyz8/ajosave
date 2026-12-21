@@ -7,6 +7,7 @@
  */
 import { NextResponse } from "next/server";
 import { logger } from "./logger";
+import { sendApiDeprecationNoticeEmail } from "./email";
 
 export interface DeprecationEntry {
   /** Path prefix, e.g. "/api/v1/legacy-thing". */
@@ -58,6 +59,76 @@ export function deprecationHeaders(entry: DeprecationEntry): Record<string, stri
 }
 
 /**
+ * Decorates any response with the deprecation headers for `pathname`/`method`
+ * when a matching deprecation entry exists. Returns the response untouched
+ * otherwise. Safe to call on responses that already carry the headers.
+ */
+export function withDeprecationHeaders(
+  pathname: string,
+  method: string,
+  response: NextResponse,
+  entries: DeprecationEntry[] = DEPRECATIONS,
+): NextResponse {
+  const entry = findDeprecation(pathname, method, entries);
+  if (!entry) return response;
+  for (const [k, v] of Object.entries(deprecationHeaders(entry))) {
+    response.headers.set(k, v);
+  }
+  return response;
+}
+
+export interface ApiConsumer {
+  /** Contact email address for the consumer. */
+  email: string;
+  /** Optional human-readable name used in the email greeting. */
+  name?: string;
+}
+
+/**
+ * Known API consumers that should receive deprecation warning emails.
+ * Populated from the API consumer registry; empty until consumers register.
+ */
+export const KNOWN_API_CONSUMERS: ApiConsumer[] = [];
+
+export interface DeprecationNotificationResult {
+  sent: string[];
+  failed: string[];
+}
+
+/**
+ * Sends a deprecation warning email to every known API consumer for `entry`.
+ * Failures are logged and reported rather than thrown so one bad address does
+ * not block the rest of the notifications.
+ */
+export async function notifyDeprecationConsumers(
+  entry: DeprecationEntry,
+  consumers: ApiConsumer[] = KNOWN_API_CONSUMERS,
+): Promise<DeprecationNotificationResult> {
+  const result: DeprecationNotificationResult = { sent: [], failed: [] };
+  for (const consumer of consumers) {
+    try {
+      await sendApiDeprecationNoticeEmail({
+        to: consumer.email,
+        name: consumer.name,
+        path: entry.path,
+        method: entry.method,
+        deprecatedAt: entry.deprecatedAt,
+        sunsetAt: entry.sunsetAt,
+        successor: entry.successor,
+      });
+      result.sent.push(consumer.email);
+    } catch (err) {
+      logger.error(
+        { err, path: entry.path, email: consumer.email },
+        "failed to send API deprecation notice",
+      );
+      result.failed.push(consumer.email);
+    }
+  }
+  return result;
+}
+
+/**
  * Returns a 410 response if the endpoint is past sunset, otherwise decorates
  * `response` with deprecation headers. Returns `response` untouched when the
  * endpoint is not deprecated.
@@ -81,6 +152,5 @@ export function applyDeprecationPolicy(
     );
   }
   logger.info({ path: pathname, method }, "request to deprecated endpoint");
-  for (const [k, v] of Object.entries(headers)) response.headers.set(k, v);
-  return response;
+  return withDeprecationHeaders(pathname, method, response, entries);
 }

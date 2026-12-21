@@ -4,6 +4,7 @@ import {
   notifyPayoutReminder,
   notifyMissedContribution,
   notifyContributionReminder,
+  sendPayoutReminderPush,
 } from "./notification.service";
 import { getMissedContributions } from "./contribution.service";
 import type { Circle, Member } from "@/types";
@@ -75,6 +76,31 @@ async function _sendPayoutReminders(): Promise<void> {
 
       // Send reminder to recipient
       await notifyPayoutReminder(recipient.userId, circle.name, totalPot, 24);
+
+      // Send push notification 24h before payout (idempotent per member/cycle)
+      try {
+        const { rows: pushRows } = await query(
+          `SELECT 1 FROM payout_reminders
+           WHERE member_id = $1
+             AND cycle_number = $2
+             AND reminder_type = '24h'
+           LIMIT 1`,
+          [recipient.id, circle.currentCycle]
+        );
+
+        if (pushRows.length === 0) {
+          await sendPayoutReminderPush(recipient.userId, circle.name, totalPot, 24);
+
+          await query(
+            `INSERT INTO payout_reminders (id, member_id, cycle_number, reminder_type, sent_at)
+             VALUES (gen_random_uuid(), $1, $2, '24h', NOW())
+             ON CONFLICT DO NOTHING`,
+            [recipient.id, circle.currentCycle]
+          );
+        }
+      } catch (pushError) {
+        logger.error(`Failed to send payout push reminder for circle ${circle.id}:`, pushError);
+      }
     } catch (error) {
       logger.error(`Failed to send payout reminder for circle ${circle.id}:`, error);
     }

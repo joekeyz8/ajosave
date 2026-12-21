@@ -5,9 +5,31 @@ import FaqSearch from "./FaqSearch";
 import type { FaqSection } from "./FaqSearch";
 
 export const metadata: Metadata = {
-  title: "FAQ - Ajosave",
+  title: "FAQ - Ajosave | Ajo Savings Circles, Payouts & Fees",
   description:
-    "Frequently asked questions about Ajosave, Ajo savings circles, and Stellar blockchain",
+    "Answers to common questions about Ajosave Ajo savings circles: how circles work, payout ordering, missed contributions, early exit, fees, USDC and Stellar security.",
+  keywords: [
+    "Ajo",
+    "Esusu",
+    "Susu",
+    "rotating savings circle",
+    "Ajosave FAQ",
+    "Ajo payout order",
+    "missed contribution",
+    "early exit",
+    "Ajo fees",
+    "Stellar USDC savings",
+  ],
+  alternates: {
+    canonical: "/faq",
+  },
+  openGraph: {
+    title: "FAQ - Ajosave",
+    description:
+      "Common questions about Ajo savings circles, payouts, missed contributions, early exit and fees.",
+    url: "/faq",
+    type: "article",
+  },
 };
 
 // ─── Static FAQ data ───────────────────────────────────────────────────────────
@@ -35,6 +57,30 @@ const FAQ_SECTIONS: FaqSection[] = [
         question: "Why should I use Ajosave instead of a bank savings account?",
         answer:
           "Ajosave offers several advantages: no minimum balance requirements, no monthly fees, automatic discipline through group commitment, and access to lump sums earlier in the cycle. Plus, your funds are held in USDC stablecoin, protecting you from currency devaluation.",
+      },
+      {
+        id: "how-circle-works",
+        question: "How does an Ajo circle work on Ajosave?",
+        answer:
+          "A circle has a fixed contribution amount, a fixed number of members, and a cycle frequency (weekly, bi-weekly, or monthly). Every member contributes the same amount each cycle. One member receives the full pot per cycle, and this repeats until every member has been paid out once. The circle then completes automatically.",
+      },
+      {
+        id: "circle-size",
+        question: "How many members can a circle have?",
+        answer:
+          "Circles can be created with a small group (as few as 2 members) up to larger community groups. The number of members determines how many cycles the circle runs — a 10-member circle runs for 10 cycles, with one payout per cycle.",
+      },
+      {
+        id: "circle-frequencies",
+        question: "What contribution frequencies are available?",
+        answer:
+          "You can choose weekly, bi-weekly, or monthly cycles when creating a circle. Pick a frequency that matches how you get paid so contributions are easy to keep up with.",
+      },
+      {
+        id: "circle-start",
+        question: "When does a circle start?",
+        answer:
+          "A circle starts automatically once all member slots are filled. Until then it stays open for joining. You can see how many spots remain on the circle details page.",
       },
     ],
   },
@@ -65,6 +111,84 @@ const FAQ_SECTIONS: FaqSection[] = [
         question: "Can I receive my payout early?",
         answer:
           "No, the payout order is fixed when the circle starts and cannot be changed. This ensures fairness for all members. However, you can join multiple circles with different start dates to receive payouts at different times.",
+      },
+      {
+        id: "payout-amount",
+        question: "How much will I receive in my payout?",
+        answer:
+          "You receive the full pot for that cycle: the contribution amount multiplied by the number of members, minus any applicable network or platform fees. For example, in a 10-member circle contributing ₦10,000 each, the payout is ₦100,000 (converted to USDC).",
+      },
+      {
+        id: "payout-wallet",
+        question: "Where is my payout sent?",
+        answer:
+          "Payouts are sent directly to the Stellar wallet linked to your Ajosave account. Make sure your wallet address is correct before your payout cycle — funds sent to a wrong address cannot be recovered.",
+      },
+      {
+        id: "payout-delay",
+        question: "What if my payout is delayed?",
+        answer:
+          "Payouts are executed automatically by the smart contract at the end of each cycle. If a cycle cannot complete because a member has not paid, the payout may be delayed until the issue is resolved. You'll be notified by SMS of any delay.",
+      },
+      {
+        id: "missed-contribution-me",
+        question: "What happens if I miss my own contribution?",
+        answer:
+          "If you miss a contribution, you're marked as defaulted and removed from future payouts. You remain responsible for the missed amount, and your reputation score will decrease. Paying before the cycle deadline keeps your circle and your score healthy.",
+      },
+      {
+        id: "missed-contribution-others",
+        question: "What happens to the circle if another member misses a contribution?",
+        answer:
+          "The circle continues with the remaining active members. The defaulted member cannot receive future payouts, and the smart contract enforces the rules automatically — no member can take more than their assigned payout.",
+      },
+      {
+        id: "grace-period",
+        question: "Is there a grace period for late contributions?",
+        answer:
+          "Contributions must be made before the cycle deadline. We send reminders ahead of each deadline so you have time to pay. Late contributions after the deadline are treated as missed.",
+      },
+    ],
+  },
+  {
+    id: "exit-fees",
+    title: "Early Exit & Fees",
+    items: [
+      {
+        id: "early-exit",
+        question: "Can I leave a circle before it ends?",
+        answer:
+          "Once a circle has started, you cannot exit early. Your commitment is what makes the rotation fair for everyone else — if members could leave mid-circle, later members might not get paid. Choose your circle size and frequency carefully before joining.",
+      },
+      {
+        id: "leave-before-start",
+        question: "Can I leave a circle before it starts?",
+        answer:
+          "Yes. If a circle hasn't started yet (not all slots are filled), you can leave it from the circle details page. Any contributions you've made before the start are refunded to your wallet.",
+      },
+      {
+        id: "fees",
+        question: "What fees does Ajosave charge?",
+        answer:
+          "Ajosave charges no monthly or account fees. There is a small platform fee on payouts, and Stellar network fees (fractions of a cent per transaction). Any fee is always shown clearly before you confirm a contribution or create a circle.",
+      },
+      {
+        id: "hidden-fees",
+        question: "Are there any hidden fees?",
+        answer:
+          "No. Every fee is displayed upfront in the app before you confirm any action. The only costs are the platform fee and the minimal Stellar network fee.",
+      },
+      {
+        id: "currency-conversion-fees",
+        question: "Do I pay fees when converting Naira to USDC?",
+        answer:
+          "A small conversion spread may apply when your Naira payment is converted to USDC via Paystack. The rate you receive is shown before you confirm your contribution.",
+      },
+      {
+        id: "refunds",
+        question: "Can I get a refund?",
+        answer:
+          "Contributions to a started circle are locked in the smart contract and cannot be refunded individually — they fund other members' payouts. Contributions to a circle that hasn't started yet are refunded if you leave.",
       },
     ],
   },
@@ -148,11 +272,33 @@ const FAQ_SECTIONS: FaqSection[] = [
   },
 ];
 
+// ─── Structured data (FAQPage JSON-LD) ─────────────────────────────────────────
+
+const FAQ_JSON_LD = {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  mainEntity: FAQ_SECTIONS.flatMap((section) =>
+    section.items.map((item) => ({
+      "@type": "Question",
+      name: item.question,
+      acceptedAnswer: {
+        "@type": "Answer",
+        text: item.answer,
+      },
+    })),
+  ),
+};
+
 // ─── Page ──────────────────────────────────────────────────────────────────────
 
 export default function FaqPage() {
   return (
     <div className={styles.container}>
+      <script
+        type="application/ld+json"
+        // eslint-disable-next-line react/no-danger
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(FAQ_JSON_LD) }}
+      />
       <div className={styles.content}>
         <h1 className={styles.title}>Frequently Asked Questions</h1>
         <p className={styles.subtitle}>

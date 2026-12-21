@@ -13,8 +13,14 @@ import logger from "@/lib/logger";
  */
 
 import { getRedisClient, isRedisConnected } from "@/lib/redis";
+import { payoutLockKey } from "@/lib/redis-keys";
 import * as Sentry from "@sentry/nextjs";
 
+/**
+ * Lock TTL. See docs/redis-data-model.md for the full TTL strategy and the
+ * warning that `lock:payout:{circleId}` keys must NOT be deleted manually
+ * while a payout is in flight (doing so allows concurrent double-payouts).
+ */
 const LOCK_TTL_MS = 60_000; // 60 seconds
 
 export class PayoutLockError extends Error {
@@ -47,7 +53,8 @@ export async function withPayoutLock<T>(
     throw error;
   }
 
-  const lockKey = `payout-lock:${circleId}`;
+  // Key pattern documented in docs/redis-data-model.md: lock:payout:{circleId}
+  const lockKey = payoutLockKey(circleId);
   const lockValue = `${Date.now()}-${Math.random()}`;
 
   try {
