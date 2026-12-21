@@ -4,8 +4,12 @@ import { headers } from "next/headers";
 import "@/styles/globals.css";
 import "@/styles/components.css";
 import { Navbar } from "@/components/layout/Navbar";
+import { Footer } from "@/components/layout/Footer";
 import { ToastProvider } from "@/components/ui/Toast";
 import { NONCE_HEADER } from "@/lib/csp";
+
+const PRIVACY_POLICY_URL = "https://stellar.app/privacy";
+const TERMS_OF_SERVICE_URL = "https://stellar.app/terms";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 
@@ -20,6 +24,13 @@ export const metadata: Metadata = {
     url: "https://stellar.app",
     siteName: "STELLAR",
     type: "website",
+  },
+  alternates: {
+    canonical: "https://stellar.app",
+  },
+  other: {
+    "legal:privacy-policy": PRIVACY_POLICY_URL,
+    "legal:terms-of-service": TERMS_OF_SERVICE_URL,
   },
   twitter: {
     card: "summary_large_image",
@@ -50,6 +61,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <ToastProvider nonce={nonce}>
           <Navbar nonce={nonce} />
           <main>{children}</main>
+          <Footer />
         </ToastProvider>
       </body>
     </html>
