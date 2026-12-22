@@ -421,3 +421,178 @@ export async function adminGetPayoutRecipientKey(
     cycleNumber: row.cycleNumber,
   };
 }
+
+// ─── Penalty Waivers (Issue #603) ─────────────────────────────────────────────
+
+/** Minimum reputation score required for the automatic first-miss waiver. */
+export const PENALTY_WAIVER_MIN_REPUTATION = 70;
+
+export interface PenaltyWaiverResult {
+  waived: boolean;
+  penaltyId: string | null;
+  reason: string;
+}
+
+/**
+ * Determine whether a member is eligible for the one-time automatic penalty
+ * waiver: reputation score strictly greater than 70 and no previous waivers.
+ */
+export async function isEligibleForPenaltyWaiver(
+  userId: string,
+  q: typeof query = query
+): Promise<boolean> {
+  const { rows: userRows } = await q<{ reputationScore: number }>(
+    `SELECT reputation_score AS "reputationScore" FROM users WHERE id = $1`,
+    [userId]
+  );
+  const reputationScore = userRows[0]?.reputationScore ?? 0;
+  if (!(reputationScore > PENALTY_WAIVER_MIN_REPUTATION)) return false;
+
+  const { rows: waiverRows } = await q<{ count: number }>(
+    `SELECT COUNT(*)::int AS count FROM penalties WHERE user_id = $1 AND waived = true`,
+    [userId]
+  );
+  return (waiverRows[0]?.count ?? 0) === 0;
+}
+
+/**
+ * Handle a missed contribution for a member: apply the automatic one-time
+ * waiver when eligible (no penalty charged, member notified), otherwise record
+ * a normal penalty.
+ *
+ * Returns whether the penalty was waived.
+ */
+export async function handleMissedContribution(
+  memberId: string,
+  circleId: string,
+  cycleNumber: number,
+  penaltyAmountUsdc: string
+): Promise<PenaltyWaiverResult> {
+  return transaction(async (q) => {
+    const { rows: memberRows } = await q<{ userId: string }>(
+      `SELECT user_id AS "userId" FROM members WHERE id = $1 AND circle_id = $2`,
+      [memberId, circleId]
+    );
+    const member = memberRows[0];
+    if (!member) throw new Error("Member not found");
+
+    const eligible = await isEligibleForPenaltyWaiver(member.userId, q as unknown as typeof query);
+
+    if (eligible) {
+      const { rows: inserted } = await q<{ id: string }>(
+        `INSERT INTO penalties
+           (user_id, member_id, circle_id, cycle_number, amount_usdc, waived, reason, created_at)
+         VALUES ($1, $2, $3, $4, '0', true, 'first_miss_reputation_waiver', NOW())
+         RETURNING id`,
+        [member.userId, memberId, circleId, cycleNumber]
+      );
+      const penaltyId = inserted[0]?.id ?? null;
+
+      await q(
+        `INSERT INTO notifications (user_id, type, title, body, created_at)
+         VALUES ($1, 'penalty_waived', 'Penalty waived',
+                 'Your first missed contribution penalty was waived as a one-time courtesy.',
+                 NOW())`,
+        [member.userId]
+      );
+
+      logger.info(
+        { memberId, circleId, cycleNumber, penaltyId },
+        "Automatic penalty waiver applied for first missed contribution"
+      );
+
+      return { waived: true, penaltyId, reason: "first_miss_reputation_waiver" };
+    }
+
+    const { rows: inserted } = await q<{ id: string }>(
+      `INSERT INTO penalties
+         (user_id, member_id, circle_id, cycle_number, amount_usdc, waived, reason, created_at)
+       VALUES ($1, $2, $3, $4, $5, false, 'missed_contribution', NOW())
+       RETURNING id`,
+      [member.userId, memberId, circleId, cycleNumber, penaltyAmountUsdc]
+    );
+
+    return {
+      waived: false,
+      penaltyId: inserted[0]?.id ?? null,
+      reason: "missed_contribution",
+    };
+  });
+}
+
+/**
+ * Admin manually grants a waiver for a penalty (or records a waived penalty
+ * for a member/cycle when no penalty row exists yet).
+ */
+export async function adminGrantPenaltyWaiver(
+  penaltyId: string,
+  adminId: string,
+  reason = "admin_granted"
+): Promise<void> {
+  await transaction(async (q) => {
+    const { rows } = await q<{ id: string; user_id: string }>(
+      `SELECT id, user_id FROM penalties WHERE id = $1 FOR UPDATE`,
+      [penaltyId]
+    );
+    const penalty = rows[0];
+    if (!penalty) throw new Error("Penalty not found");
+
+    await q(
+      `UPDATE penalties
+       SET waived = true, amount_usdc = '0', reason = $2, updated_at = NOW()
+       WHERE id = $1`,
+      [penaltyId, reason]
+    );
+
+    await q(
+      `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details, created_at)
+       VALUES ($1, 'penalty_waiver_granted', 'penalty', $2, $3::jsonb, NOW())`,
+      [adminId, penaltyId, JSON.stringify({ reason })]
+    );
+
+    await q(
+      `INSERT INTO notifications (user_id, type, title, body, created_at)
+       VALUES ($1, 'penalty_waived', 'Penalty waived',
+               'An administrator has waived your penalty.', NOW())`,
+      [penalty.user_id]
+    );
+
+    logger.info({ penaltyId, adminId, reason }, "Admin granted penalty waiver");
+  });
+}
+
+/**
+ * Admin manually revokes a previously granted waiver, restoring the penalty
+ * charge and recording an audit log entry.
+ */
+export async function adminRevokePenaltyWaiver(
+  penaltyId: string,
+  adminId: string,
+  restoredAmountUsdc: string,
+  reason = "admin_revoked"
+): Promise<void> {
+  await transaction(async (q) => {
+    const { rows } = await q<{ id: string; user_id: string; waived: boolean }>(
+      `SELECT id, user_id, waived FROM penalties WHERE id = $1 FOR UPDATE`,
+      [penaltyId]
+    );
+    const penalty = rows[0];
+    if (!penalty) throw new Error("Penalty not found");
+    if (!penalty.waived) throw new Error("Penalty is not waived");
+
+    await q(
+      `UPDATE penalties
+       SET waived = false, amount_usdc = $2, reason = $3, updated_at = NOW()
+       WHERE id = $1`,
+      [penaltyId, restoredAmountUsdc, reason]
+    );
+
+    await q(
+      `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details, created_at)
+       VALUES ($1, 'penalty_waiver_revoked', 'penalty', $2, $3::jsonb, NOW())`,
+      [adminId, penaltyId, JSON.stringify({ reason, restoredAmountUsdc })]
+    );
+
+    logger.info({ penaltyId, adminId, reason }, "Admin revoked penalty waiver");
+  });
+}

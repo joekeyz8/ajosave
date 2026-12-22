@@ -1,8 +1,12 @@
 import logger from "@/lib/logger";
 import { query } from "@/lib/db";
-import { query } from "@/lib/db";
 import { randomUUID } from "crypto";
 import type { Contribution } from "@/types";
+import { sendNotification } from "@/server/services/notification.service";
+import {
+  generateStatementPdf,
+  type StatementPdfSection,
+} from "@/server/services/activity-statement.service";
 
 /* eslint-disable local/no-query-interpolation --
  * getContributionsByCircleFiltered builds WHERE clauses from a code-controlled
@@ -226,5 +230,213 @@ export async function isCircleMember(
   return {
     isMember: rows[0]?.is_member ?? false,
     isAdmin: rows[0]?.is_admin ?? false,
+  };
+}
+
+/** A persisted contribution payment receipt. */
+export interface ContributionReceipt {
+  id: string;
+  contributionId: string;
+  circleId: string;
+  circleName: string;
+  cycleNumber: number;
+  amountNgn: string;
+  amountUsdc: string;
+  referenceNumber: string;
+  paystackReference: string;
+  paidAt: string;
+  createdAt: string;
+}
+
+interface ReceiptRow {
+  id: string;
+  contributionId: string;
+  circleId: string;
+  circleName: string;
+  cycleNumber: number;
+  amountNgn: string;
+  amountUsdc: string;
+  referenceNumber: string;
+  paystackReference: string;
+  paidAt: string;
+  createdAt: string;
+}
+
+const RECEIPT_SELECT = `
+  SELECT
+    r.id,
+    r.contribution_id      AS "contributionId",
+    r.circle_id            AS "circleId",
+    r.circle_name          AS "circleName",
+    r.cycle_number         AS "cycleNumber",
+    r.amount_ngn           AS "amountNgn",
+    r.amount_usdc          AS "amountUsdc",
+    r.reference_number     AS "referenceNumber",
+    r.paystack_reference   AS "paystackReference",
+    r.paid_at              AS "paidAt",
+    r.created_at           AS "createdAt"
+  FROM contribution_receipts r`;
+
+/**
+ * Generate and persist a receipt for a confirmed contribution, then send the
+ * receipt email/in-app notification. Idempotent: if a receipt already exists
+ * for the contribution it is returned without re-sending.
+ *
+ * Must be invoked on contribution confirmation so the email is dispatched
+ * within the 60-second SLA.
+ */
+export async function generateContributionReceipt(
+  contributionId: string
+): Promise<ContributionReceipt | null> {
+  const { rows: contributionRows } = await query<{
+    id: string;
+    circleId: string;
+    circleName: string;
+    cycleNumber: number;
+    amountUsdc: string;
+    amountNgn: string | null;
+    paystackReference: string | null;
+    paidAt: string | null;
+    userId: string | null;
+    memberEmail: string | null;
+  }>(
+    `SELECT
+       c.id,
+       c.circle_id            AS "circleId",
+       ci.name                AS "circleName",
+       c.cycle_number         AS "cycleNumber",
+       c.amount_usdc          AS "amountUsdc",
+       c.amount_ngn           AS "amountNgn",
+       c.paystack_reference   AS "paystackReference",
+       COALESCE(c.paid_at, c.created_at) AS "paidAt",
+       u.id                   AS "userId",
+       u.email                AS "memberEmail"
+     FROM contributions c
+     JOIN circles ci ON ci.id = c.circle_id
+     JOIN members m  ON m.id = c.member_id
+     JOIN users u    ON u.id = m.user_id
+     WHERE c.id = $1 AND c.status = 'confirmed'`,
+    [contributionId]
+  );
+
+  const contribution = contributionRows[0];
+  if (!contribution) {
+    logger.warn({ contributionId }, "Cannot generate receipt: contribution not confirmed");
+    return null;
+  }
+
+  const existing = await getReceiptByContributionId(contributionId);
+  if (existing) return existing;
+
+  const referenceNumber = `RCPT-${contribution.paystackReference ?? contribution.id}`;
+  const amountNgn = contribution.amountNgn ?? "0";
+
+  const { rows } = await query<ReceiptRow>(
+    `INSERT INTO contribution_receipts (
+       id, contribution_id, circle_id, circle_name, cycle_number,
+       amount_ngn, amount_usdc, reference_number, paystack_reference,
+       paid_at, created_at
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+     ON CONFLICT (contribution_id) DO UPDATE
+       SET reference_number = EXCLUDED.reference_number
+     RETURNING
+       id,
+       contribution_id      AS "contributionId",
+       circle_id            AS "circleId",
+       circle_name          AS "circleName",
+       cycle_number         AS "cycleNumber",
+       amount_ngn           AS "amountNgn",
+       amount_usdc          AS "amountUsdc",
+       reference_number     AS "referenceNumber",
+       paystack_reference   AS "paystackReference",
+       paid_at              AS "paidAt",
+       created_at           AS "createdAt"`,
+    [
+      randomUUID(),
+      contributionId,
+      contribution.circleId,
+      contribution.circleName,
+      contribution.cycleNumber,
+      amountNgn,
+      contribution.amountUsdc,
+      referenceNumber,
+      contribution.paystackReference ?? "",
+      contribution.paidAt ?? new Date().toISOString(),
+    ]
+  );
+
+  const receipt = rows[0];
+
+  // Dispatch receipt notification (email + in-app) within the 60s SLA.
+  if (contribution.userId) {
+    try {
+      await sendNotification({
+        userId: contribution.userId,
+        type: "contribution_receipt",
+        title: "Contribution receipt",
+        body: `Your contribution of ${receipt.amountUsdc} USDC (₦${receipt.amountNgn}) to ${receipt.circleName} (cycle ${receipt.cycleNumber}) is confirmed. Reference: ${receipt.referenceNumber}`,
+        metadata: {
+          contributionId,
+          receiptId: receipt.id,
+          referenceNumber: receipt.referenceNumber,
+          paystackReference: receipt.paystackReference,
+        },
+      });
+    } catch (err) {
+      logger.error({ err, contributionId }, "Failed to send contribution receipt notification");
+    }
+  }
+
+  return receipt;
+}
+
+/**
+ * Fetch a receipt by its contribution id. Used for verification against the
+ * linked Paystack transaction.
+ */
+export async function getReceiptByContributionId(
+  contributionId: string
+): Promise<ContributionReceipt | null> {
+  const { rows } = await query<ReceiptRow>(
+    `${RECEIPT_SELECT} WHERE r.contribution_id = $1`,
+    [contributionId]
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * Generate a downloadable PDF for a contribution receipt, reusing the
+ * activity-statement PDF pipeline. Returns the PDF buffer for streaming.
+ */
+export async function generateContributionReceiptPdf(
+  contributionId: string
+): Promise<{ filename: string; buffer: Buffer } | null> {
+  const receipt = await getReceiptByContributionId(contributionId);
+  if (!receipt) return null;
+
+  const sections: StatementPdfSection[] = [
+    {
+      heading: "Contribution Receipt",
+      rows: [
+        { label: "Circle", value: receipt.circleName },
+        { label: "Cycle", value: String(receipt.cycleNumber) },
+        { label: "Amount (USDC)", value: receipt.amountUsdc },
+        { label: "Amount (NGN)", value: `₦${receipt.amountNgn}` },
+        { label: "Timestamp", value: receipt.paidAt },
+        { label: "Reference Number", value: receipt.referenceNumber },
+        { label: "Paystack Reference", value: receipt.paystackReference },
+      ],
+    },
+  ];
+
+  const buffer = await generateStatementPdf({
+    title: "Contribution Receipt",
+    sections,
+  });
+
+  return {
+    filename: `receipt-${receipt.referenceNumber}.pdf`,
+    buffer,
   };
 }

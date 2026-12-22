@@ -4,6 +4,7 @@ import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
 const noQueryInterpolation = require("./eslint-rules/no-query-interpolation.js");
+const noUnsafeTargetBlank = require("./eslint-rules/no-unsafe-target-blank.js");
 
 /** @type {import('eslint').Linter.Config[]} */
 const config = [
@@ -22,6 +23,21 @@ const config = [
     plugins: { local: { rules: { "no-query-interpolation": noQueryInterpolation } } },
     rules: {
       "local/no-query-interpolation": "error",
+    },
+  },
+  {
+    // Security: external links opening in a new tab must include
+    // rel="noopener noreferrer" to prevent tab-napping attacks.
+    files: ["**/*.{js,jsx,ts,tsx}"],
+    plugins: {
+      local: {
+        rules: {
+          "no-unsafe-target-blank": noUnsafeTargetBlank,
+        },
+      },
+    },
+    rules: {
+      "local/no-unsafe-target-blank": "error",
     },
   },
   {

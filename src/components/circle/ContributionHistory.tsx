@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatDate } from "@/lib/date-formatting";
 import { useLocale } from "next-intl";
 import styles from "./PayoutHistory.module.css";
@@ -19,6 +19,12 @@ export function ContributionHistory({ circleId, initialData }: Props) {
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState<number | null>(initialData?.total ?? null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(!initialData);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   // Track whether we've done the initial fetch when no initialData provided.
   const didInitialFetch = useRef(false);
@@ -70,6 +76,38 @@ export function ContributionHistory({ circleId, initialData }: Props) {
     setLoadingMore(false);
   };
 
+  const handleDownloadReceipt = async (contributionId: string) => {
+    if (downloadingId) return;
+    setDownloadingId(contributionId);
+    setDownloadError(null);
+
+    try {
+      const res = await fetch(
+        `/api/circles/${circleId}/contributions/${contributionId}/receipt`,
+        { headers: { Accept: "application/pdf" } }
+      );
+      if (!res.ok) {
+        throw new Error("Failed to generate receipt");
+      }
+
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `receipt-${contributionId}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setDownloadError(
+        e instanceof Error ? e.message : "Failed to download receipt"
+      );
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   if (loading) {
     return (
       <div className={styles.skeletonWrap}>
@@ -82,7 +120,7 @@ export function ContributionHistory({ circleId, initialData }: Props) {
 
   if (error) return <p className={styles.error}>{error}</p>;
 
-  if (rows.length === 0) {
+  if (!rows || rows.length === 0) {
     return (
       <div className={styles.empty}>
         <span className={styles.emptyIcon} aria-hidden>
@@ -104,6 +142,12 @@ export function ContributionHistory({ circleId, initialData }: Props) {
         {total} contribution{total !== 1 ? "s" : ""} total
       </p>
 
+      {downloadError && (
+        <p className={styles.error} role="alert">
+          {downloadError}
+        </p>
+      )}
+
       <div className={styles.tableWrap}>
         <table className={styles.table}>
           <thead>
@@ -113,6 +157,7 @@ export function ContributionHistory({ circleId, initialData }: Props) {
               <th>Amount (USDC)</th>
               <th>Date</th>
               <th>Status</th>
+              <th>Receipt</th>
             </tr>
           </thead>
           <tbody>
@@ -123,6 +168,21 @@ export function ContributionHistory({ circleId, initialData }: Props) {
                 <td>{parseFloat(r.amountUsdc).toFixed(2)}</td>
                 <td>{formatDate(new Date(r.createdAt), locale)}</td>
                 <td>{r.status}</td>
+                <td>
+                  {r.status === "confirmed" ? (
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadReceipt(r.id)}
+                      disabled={downloadingId === r.id}
+                      className="btn btn--ghost"
+                      aria-busy={downloadingId === r.id}
+                    >
+                      {downloadingId === r.id ? "Preparing…" : "Download PDF"}
+                    </button>
+                  ) : (
+                    <span aria-hidden>—</span>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
