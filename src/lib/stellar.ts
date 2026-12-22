@@ -52,18 +52,29 @@ export async function submitUsdcPayment(destination: string, amount: string): Pr
   });
 }
 
-export async function getUsdcBalance(publicKey: string): Promise<string> {
+/**
+ * Read the USDC balance and trustline status for an account from Horizon.
+ * An unfunded account (404) is reported as zero balance with no trustline.
+ * Other failures propagate so the UI can show "unavailable" instead of a false 0.
+ */
+export async function getUsdcBalance(
+  publicKey: string
+): Promise<{ balance: string; hasTrustline: boolean }> {
+  let account;
   try {
-    const account = await stellarBreaker.execute(() => server.loadAccount(publicKey));
-    const bal = account.balances.find(
-      (b) =>
-        b.asset_type !== "native" &&
-        (b as { asset_code: string }).asset_code === serverConfig.usdc.assetCode
-    );
-    return bal?.balance ?? "0";
-  } catch {
-    return "0";
+    account = await stellarBreaker.execute(() => server.loadAccount(publicKey));
+  } catch (err) {
+    if ((err as { response?: { status?: number } })?.response?.status === 404) {
+      return { balance: "0", hasTrustline: false };
+    }
+    throw err;
   }
+  const bal = account.balances.find(
+    (b) =>
+      b.asset_type !== "native" &&
+      (b as { asset_code: string }).asset_code === serverConfig.usdc.assetCode
+  );
+  return { balance: bal?.balance ?? "0", hasTrustline: Boolean(bal) };
 }
 
 export { server as horizonServer, USDC, networkPassphrase };

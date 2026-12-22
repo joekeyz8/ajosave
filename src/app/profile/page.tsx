@@ -1,11 +1,15 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import styles from "./page.module.css";
 import type { ProfileData } from "@/app/api/v1/profile/route";
 import type { ReferralData } from "@/app/api/referral/route";
+import { useFreighterWallet } from "@/hooks/useFreighterWallet";
+import { ConnectWalletButton } from "@/components/wallet/ConnectWalletButton";
+import { UsdcBalance } from "@/components/wallet/UsdcBalance";
 
 export default function ProfilePage() {
   const { status } = useSession();
@@ -16,15 +20,16 @@ export default function ProfilePage() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [referral, setReferral] = useState<ReferralData | null>(null);
-  const [usdcBalance, setUsdcBalance] = useState<string | null>(null);
-  const [hasUsdcTrustline, setHasUsdcTrustline] = useState<boolean | null>(null);
   const [referralCode, setReferralCode] = useState("");
   const [referralMsg, setReferralMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [applyingCode, setApplyingCode] = useState(false);
   const [copied, setCopied] = useState(false);
-  type Cert = { circleId: string; circleName: string; cyclesCompleted: number; totalSavedUsdc: string; txHash: string; issuedAt: string };
-  const [certificates, setCertificates] = useState<Cert[]>([]);
+  const [stellarKeyError, setStellarKeyError] = useState<string | null>(null);
   const [certificates, setCertificates] = useState<import("@/server/services/certificate.service").Certificate[]>([]);
+
+  const { connectionState, publicKey, error: walletError, connect, disconnect } = useFreighterWallet();
+  // Show the connected Freighter address; fall back to the saved key when not connected.
+  const walletAddress = publicKey ?? profile?.stellarPublicKey ?? null;
 
   useEffect(() => {
     if (status === "unauthenticated") router.push("/auth/login");
@@ -54,21 +59,6 @@ export default function ProfilePage() {
       .then((json) => { if (json.success) setCertificates(json.data); })
       .catch(() => {});
   }, [status]);
-
-  // Fetch USDC balance whenever the saved key changes
-  useEffect(() => {
-    const key = profile?.stellarPublicKey;
-    if (!key) { setUsdcBalance(null); setHasUsdcTrustline(null); return; }
-    fetch(`/api/stellar/balance?publicKey=${encodeURIComponent(key)}`)
-      .then((r) => r.json())
-      .then((json) => {
-        if (json.success) {
-          setUsdcBalance(json.data.balance);
-          setHasUsdcTrustline(json.data.hasTrustline);
-        }
-      })
-      .catch(() => {});
-  }, [profile?.stellarPublicKey]);
 
   const handleCopyCode = () => {
     if (!referral?.referralCode) return;
@@ -337,16 +327,7 @@ export default function ProfilePage() {
                   {walletError}
                 </p>
               )}
-              {profile?.stellarPublicKey && usdcBalance !== null && (
-                <p style={{ color: "var(--color-success)", fontSize: "0.875rem", marginTop: "0.5rem" }}>
-                  USDC balance: <strong>{parseFloat(usdcBalance).toFixed(2)} USDC</strong>
-                </p>
-              )}
-              {profile.stellarPublicKey && hasUsdcTrustline === false && (
-                <div role="alert" style={{ background: "rgba(239, 68, 68, 0.1)", border: "1px solid var(--color-error)", borderRadius: "var(--radius-md)", padding: "var(--space-3) var(--space-4)", marginTop: "0.5rem", fontSize: "0.875rem", color: "var(--color-error)" }}>
-                  ⚠️ <strong>Missing USDC Trustline:</strong> Your Stellar account does not have a USDC trustline. Payouts will fail. Please add a USDC trustline via your wallet.
-                </div>
-              )}
+              {walletAddress && <UsdcBalance publicKey={walletAddress} />}
             </div>
 
             {message && (
