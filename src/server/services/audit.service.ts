@@ -9,6 +9,7 @@ export type AuditAction =
   | "REMOVE_MEMBER"
   | "DELETE_USER"
   | "DELETE_CIRCLE"
+  | "RESTORE_CIRCLE"
   | "UPDATE_CIRCLE"
   | "DELETE_MESSAGE"
   | "OTHER"

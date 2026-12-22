@@ -41,7 +41,8 @@ async function _sendPayoutReminders(): Promise<void> {
   // Find circles with payouts due in 23-25 hours
   const { rows: circles } = await query<Circle>(
     `SELECT * FROM circles 
-     WHERE status = 'active' 
+     WHERE status = 'active'
+     AND deleted_at IS NULL
      AND next_payout_at IS NOT NULL
      AND next_payout_at > NOW() + INTERVAL '23 hours'
      AND next_payout_at < NOW() + INTERVAL '25 hours'`
@@ -102,7 +103,8 @@ async function _processMissedContributions(): Promise<void> {
   // Find active circles where the grace period has elapsed
   const { rows: circles } = await query<Circle & { gracePeriodHours: number }>(
     `SELECT *, grace_period_hours as "gracePeriodHours" FROM circles 
-     WHERE status = 'active' 
+     WHERE status = 'active'
+     AND deleted_at IS NULL
      AND next_payout_at IS NOT NULL
      AND next_payout_at + (grace_period_hours * INTERVAL '1 hour') < NOW()`
   );
@@ -193,6 +195,7 @@ async function _sendContributionReminders(): Promise<void> {
               current_cycle as "currentCycle", contribution_usdc as "contributionUsdc"
        FROM circles
        WHERE status = 'active'
+         AND deleted_at IS NULL
          AND next_payout_at IS NOT NULL
          AND next_payout_at > NOW() + ($1 * INTERVAL '1 hour')
          AND next_payout_at < NOW() + ($2 * INTERVAL '1 hour')`,
@@ -283,7 +286,7 @@ export async function processDueCycles(): Promise<void> {
 async function _processDueCycles(): Promise<void> {
   const { rows: circles } = await query<{ id: string; currentCycle: number }>(
     `SELECT id, current_cycle as "currentCycle" FROM circles
-     WHERE status = 'active' AND next_payout_at IS NOT NULL AND next_payout_at <= NOW()`
+     WHERE status = 'active' AND deleted_at IS NULL AND next_payout_at IS NOT NULL AND next_payout_at <= NOW()`
   );
 
   for (const circle of circles) {
