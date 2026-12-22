@@ -53,6 +53,11 @@ updates:
     open-pull-requests-limit: 10
     labels:
       - "dependencies"
+    # Actions are pinned to full commit SHAs (issue #605). Dependabot
+    # resolves the SHA for each new release and opens a PR that rewrites
+    # the pinned SHA (plus the trailing `# vX.Y.Z` comment) so pinned
+    # versions never go stale. Minor+patch bumps are grouped; major bumps
+    # stay as individual PRs for manual review.
     groups:
-      github-actions-patch:
-        update-types: ["patch"]
+      github-actions-minor-patch:
+        update-types: ["minor", "patch"]

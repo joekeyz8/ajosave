@@ -7,8 +7,50 @@ import { startHorizonStream } from "./services/horizon-stream.service";
 import { startEventIndexer } from "./services/event-indexer.service";
 import { closePool } from "@/lib/db";
 import { serverConfig } from "./config";
+import { checkReadiness } from "./readiness";
 
 let initialized = false;
+
+/**
+ * Run the readiness aggregator once at startup so that traffic is not
+ * accepted until every critical dependency (PostgreSQL, Redis, Paystack,
+ * Stellar Horizon) is reachable. Each check is bounded by a 5s timeout.
+ *
+ * Returns true when all critical checks pass. On failure the per-check
+ * results are logged and readiness stays false (the /api/health/ready
+ * endpoint will keep returning 503 until the dependencies recover).
+ */
+export async function verifyDependencies(): Promise<boolean> {
+  console.log("[startup] Verifying external dependencies...");
+
+  let report: Awaited<ReturnType<typeof checkReadiness>>;
+  try {
+    report = await checkReadiness();
+  } catch (error) {
+    console.error("[startup] ✗ Readiness check threw unexpectedly:", error);
+    return false;
+  }
+
+  const checks = report?.checks ?? {};
+  for (const [name, result] of Object.entries(checks)) {
+    const status = (result as { ok?: boolean; status?: string })?.ok ?? (result as { status?: string })?.status === "ok";
+    if (status) {
+      console.log(`[startup] ✓ ${name} ready`);
+    } else {
+      const detail = (result as { error?: string; message?: string })?.error ?? (result as { message?: string })?.message;
+      console.error(`[startup] ✗ ${name} unavailable${detail ? `: ${detail}` : ""}`);
+    }
+  }
+
+  const ready = report?.ready ?? report?.status === "ready";
+  if (!ready) {
+    console.error("[startup] ✗ Critical dependency check failed — readiness remains false");
+    return false;
+  }
+
+  console.log("[startup] ✓ All critical dependencies are ready");
+  return true;
+}
 
 /**
  * Validate critical environment variables at startup
@@ -49,6 +91,17 @@ export async function initializeServices(): Promise<void> {
 
   // Validate environment variables first
   validateEnvironment();
+
+  // Verify external dependencies before starting background services so the
+  // app does not accept traffic while a critical dependency is unavailable.
+  const dependenciesReady = await verifyDependencies();
+  if (!dependenciesReady) {
+    console.error(
+      "[startup] ✗ Startup aborted: critical dependencies are unavailable. " +
+        "Readiness will remain false until they recover."
+    );
+    throw new Error("Critical dependency readiness check failed at startup");
+  }
 
   try {
     // Start Horizon payment stream

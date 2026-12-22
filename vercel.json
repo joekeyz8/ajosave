@@ -50,5 +50,11 @@
     "env": {
       "STELLAR_NETWORK": "mainnet"
     }
+  },
+  "healthCheck": {
+    "path": "/api/health/ready",
+    "timeout": 5,
+    "interval": 10,
+    "retries": 3
   }
 }

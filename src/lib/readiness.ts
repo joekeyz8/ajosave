@@ -24,8 +24,15 @@ export interface ReadinessCheck {
   run: () => Promise<void>;
 }
 
-const DEFAULT_TIMEOUT_MS = 2000;
+const DEFAULT_TIMEOUT_MS = 5000;
 const REQUIRED_ENV = ["DATABASE_URL"];
+const HORIZON_URL = process.env.STELLAR_HORIZON_URL || "https://horizon.stellar.org";
+const PAYSTACK_BASE_URL = process.env.PAYSTACK_BASE_URL || "https://api.paystack.co";
+
+async function probeUrl(url: string, init?: RequestInit): Promise<void> {
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`unexpected status ${res.status} from ${url}`);
+}
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout;
@@ -52,6 +59,24 @@ export const defaultChecks: ReadinessCheck[] = [
       const redis = await getRedis();
       const pong = await (redis as any).ping();
       if (pong !== "PONG") throw new Error(`unexpected ping reply: ${pong}`);
+    },
+  },
+  {
+    name: "horizon",
+    critical: true,
+    run: async () => {
+      await probeUrl(`${HORIZON_URL.replace(/\/$/, "")}/`);
+    },
+  },
+  {
+    name: "paystack",
+    critical: true,
+    run: async () => {
+      const headers: Record<string, string> = {};
+      if (process.env.PAYSTACK_SECRET_KEY) {
+        headers.Authorization = `Bearer ${process.env.PAYSTACK_SECRET_KEY}`;
+      }
+      await probeUrl(`${PAYSTACK_BASE_URL.replace(/\/$/, "")}/`, { headers });
     },
   },
 ];
