@@ -79,41 +79,104 @@ export async function notifyPayoutReminder(
   }
 }
 
+export type ReminderChannel = "sms" | "email";
+
+export interface ContributionReminderChannels {
+  sms: boolean;
+  email: boolean;
+}
+
+export interface ContributionReminderResult {
+  status: "sent" | "failed" | "skipped";
+  channels: ReminderChannel[];
+  failedChannels: ReminderChannel[];
+  windowHours: number;
+}
+
 /**
- * Send a contribution reminder SMS to a member before the cycle deadline.
- * Checks that the user has SMS notifications enabled and a phone number on file.
- * Logs but does not throw if the SMS delivery fails.
+ * Resolve the reminder window label used in message copy for the
+ * 48h / 24h / 2h reminder schedule.
+ */
+export function getReminderWindowLabel(hoursLeft: number): string {
+  if (hoursLeft <= 2) return "final";
+  if (hoursLeft <= 24) return "24h";
+  return "48h";
+}
+
+/**
+ * Send a contribution reminder to a member before the cycle deadline.
+ * Respects the resolved reminder channels (from reminder preferences) rather
+ * than always attempting both SMS and email. Logs but does not throw if a
+ * delivery fails, and returns a result so callers can record delivery
+ * analytics.
  */
 export async function notifyContributionReminder(
   userId: string,
   circleName: string,
   amount: string,
-  hoursLeft: number
-): Promise<void> {
-  const userDetails = await getUserDetails(userId);
-  if (!userDetails) return;
+  hoursLeft: number,
+  channels?: ContributionReminderChannels
+): Promise<ContributionReminderResult> {
+  const windowHours = hoursLeft;
+  const result: ContributionReminderResult = {
+    status: "skipped",
+    channels: [],
+    failedChannels: [],
+    windowHours,
+  };
 
-  let sent = false;
+  const userDetails = await getUserDetails(userId);
+  if (!userDetails) return result;
+
+  const allowSms = channels ? channels.sms : true;
+  const allowEmail = channels ? channels.email : true;
+
+  const canSms = allowSms && userDetails.smsNotificationsEnabled && !!userDetails.phone;
+  const canEmail = allowEmail && userDetails.emailNotificationsEnabled && !!userDetails.email;
+
+  if (!canSms && !canEmail) return result;
+
+  const windowLabel = getReminderWindowLabel(hoursLeft);
 
   // Try SMS first
-  if (userDetails.smsNotificationsEnabled && userDetails.phone) {
+  if (canSms && userDetails.phone) {
     try {
       await sendContributionReminderSms(userDetails.phone, circleName, amount, hoursLeft);
-      sent = true;
+      result.channels.push("sms");
     } catch (error) {
+      result.failedChannels.push("sms");
       logger.error(`Failed to send contribution reminder SMS to ${userId}:`, error);
     }
   }
 
   // Try email if enabled, has email
-  if (userDetails.emailNotificationsEnabled && userDetails.email) {
+  if (canEmail && userDetails.email) {
     try {
       const dueDate = new Date(Date.now() + hoursLeft * 60 * 60 * 1000);
-      await sendContributionReminderEmail(userDetails.email, userDetails.displayName, circleName, amount, "USDC", dueDate, userId);
+      await sendContributionReminderEmail(
+        userDetails.email,
+        userDetails.displayName,
+        circleName,
+        amount,
+        "USDC",
+        dueDate,
+        userId,
+        windowLabel
+      );
+      result.channels.push("email");
     } catch (error) {
+      result.failedChannels.push("email");
       logger.error(`Failed to send contribution reminder email to ${userId}:`, error);
     }
   }
+
+  if (result.channels.length > 0) {
+    result.status = "sent";
+  } else if (result.failedChannels.length > 0) {
+    result.status = "failed";
+  }
+
+  return result;
 }
 
 /**

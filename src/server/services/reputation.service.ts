@@ -9,6 +9,20 @@ const MAX_SCORE = 100;
 const DECAY_PERIOD_DAYS = 180; // Score decays linearly to 0 over 6 months of inactivity
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// Contribution streak milestones (issue #591)
+export const STREAK_MILESTONES = [3, 6, 12] as const;
+const STREAK_BONUS_POINTS: Record<number, number> = {
+  3: 5,
+  6: 10,
+  12: 20,
+};
+
+export interface MemberStreak {
+  streakCount: number;
+  badges: number[];
+  nextMilestone: number | null;
+}
+
 /**
  * Update user reputation score when a contribution is confirmed.
  * Called after successful payment confirmation.
@@ -39,6 +53,96 @@ export async function decrementReputationOnMissedContribution(userId: string): P
   );
 
   return rows[0]?.reputation_score ?? 0;
+}
+
+/**
+ * Record an on-time contribution for a member in a circle and update their
+ * contribution streak (issue #591).
+ *
+ * The streak increments by one; when it reaches a milestone (3, 6, 12 cycles)
+ * the member receives bonus reputation points. A missed contribution resets
+ * the streak via `resetContributionStreak`; grace period usage does not.
+ *
+ * @returns The member's updated streak count and any newly earned badges
+ */
+export async function recordContributionStreak(
+  memberId: string,
+  circleId: string
+): Promise<MemberStreak> {
+  const { rows } = await query<{ streak_count: number }>(
+    `INSERT INTO contribution_streaks (member_id, circle_id, streak_count, last_contribution_at)
+     VALUES ($1, $2, 1, NOW())
+     ON CONFLICT (member_id, circle_id)
+     DO UPDATE SET streak_count = contribution_streaks.streak_count + 1,
+                   last_contribution_at = NOW(),
+                   updated_at = NOW()
+     RETURNING streak_count`,
+    [memberId, circleId]
+  );
+
+  const streakCount = rows[0]?.streak_count ?? 1;
+  const bonus = STREAK_BONUS_POINTS[streakCount];
+
+  if (bonus) {
+    const { rows: memberRows } = await query<{ user_id: string }>(
+      `SELECT user_id FROM members WHERE id = $1`,
+      [memberId]
+    );
+    const userId = memberRows[0]?.user_id;
+    if (userId) {
+      await query(
+        `UPDATE users
+         SET reputation_score = LEAST(reputation_score + $1, $2)
+         WHERE id = $3`,
+        [bonus, MAX_SCORE, userId]
+      );
+      await query(
+        `INSERT INTO reputation_score_history (user_id, previous_score, new_score, reason)
+         SELECT id, GREATEST(reputation_score - $1, $2), reputation_score, 'streak_milestone'
+         FROM users WHERE id = $3`,
+        [bonus, MIN_SCORE, userId]
+      );
+    }
+  }
+
+  return {
+    streakCount,
+    badges: STREAK_MILESTONES.filter((m) => streakCount >= m),
+    nextMilestone: STREAK_MILESTONES.find((m) => streakCount < m) ?? null,
+  };
+}
+
+/**
+ * Reset a member's contribution streak in a circle after a missed
+ * contribution (issue #591). Grace period usage must not call this.
+ */
+export async function resetContributionStreak(memberId: string, circleId: string): Promise<void> {
+  await query(
+    `UPDATE contribution_streaks
+     SET streak_count = 0, updated_at = NOW()
+     WHERE member_id = $1 AND circle_id = $2`,
+    [memberId, circleId]
+  );
+}
+
+/**
+ * Get a member's contribution streak count and earned milestone badges for a
+ * circle, for display on the member profile and circle member list (issue #591).
+ */
+export async function getMemberStreak(memberId: string, circleId: string): Promise<MemberStreak> {
+  const { rows } = await query<{ streak_count: number }>(
+    `SELECT streak_count FROM contribution_streaks
+     WHERE member_id = $1 AND circle_id = $2`,
+    [memberId, circleId]
+  );
+
+  const streakCount = rows[0]?.streak_count ?? 0;
+
+  return {
+    streakCount,
+    badges: STREAK_MILESTONES.filter((m) => streakCount >= m),
+    nextMilestone: STREAK_MILESTONES.find((m) => streakCount < m) ?? null,
+  };
 }
 
 /**

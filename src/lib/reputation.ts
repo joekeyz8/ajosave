@@ -17,6 +17,65 @@ export interface ReputationStats {
 }
 
 /**
+ * Contribution streak milestone thresholds (consecutive on-time cycles)
+ */
+export const STREAK_MILESTONES = [3, 6, 12] as const;
+
+export type StreakMilestone = (typeof STREAK_MILESTONES)[number];
+
+export interface StreakBadge {
+  milestone: StreakMilestone;
+  label: string;
+  icon: string;
+  description: string;
+}
+
+/**
+ * Badge metadata for each streak milestone
+ */
+export const STREAK_BADGES: Record<StreakMilestone, StreakBadge> = {
+  3: {
+    milestone: 3,
+    label: "3-Cycle Streak",
+    icon: "🔥",
+    description: "Contributed on time for 3 consecutive cycles",
+  },
+  6: {
+    milestone: 6,
+    label: "6-Cycle Streak",
+    icon: "⚡",
+    description: "Contributed on time for 6 consecutive cycles",
+  },
+  12: {
+    milestone: 12,
+    label: "12-Cycle Streak",
+    icon: "🏆",
+    description: "Contributed on time for 12 consecutive cycles",
+  },
+};
+
+/**
+ * Return the streak badges earned for a given streak count.
+ * Badges are returned in ascending milestone order.
+ * @param streak - Number of consecutive on-time contribution cycles
+ */
+export function getStreakBadges(streak: number): StreakBadge[] {
+  if (!Number.isFinite(streak) || streak <= 0) return [];
+  return STREAK_MILESTONES.filter((milestone) => streak >= milestone).map(
+    (milestone) => STREAK_BADGES[milestone]
+  );
+}
+
+/**
+ * Return the highest milestone badge earned for a given streak, if any.
+ * @param streak - Number of consecutive on-time contribution cycles
+ */
+export function getHighestStreakBadge(streak: number): StreakBadge | null {
+  const badges = getStreakBadges(streak);
+  return badges.length > 0 ? badges[badges.length - 1] : null;
+}
+
+/**
  * Fetch reputation score from Soroban contract
  * @param stellarAddress - User's Stellar public key
  * @param contractId - Optional specific contract ID (defaults to platform contract)

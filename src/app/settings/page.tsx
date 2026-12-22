@@ -23,6 +23,12 @@ interface ReminderPreferences {
   enabled: boolean;
   leadHours: number[];
   channels: string[];
+  circleOverrides?: Record<string, boolean>;
+}
+
+interface CircleSummary {
+  id: string;
+  name: string;
 }
 
 export default function SettingsPage() {
@@ -34,6 +40,8 @@ export default function SettingsPage() {
   const [preferencesError, setPreferencesError] = useState<string | null>(null);
   const [smsSaving, setSmsSaving] = useState(false);
   const [emailSaving, setEmailSaving] = useState(false);
+  const [circles, setCircles] = useState<CircleSummary[]>([]);
+  const [circleSaving, setCircleSaving] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionMessage, setSessionMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -51,13 +59,15 @@ export default function SettingsPage() {
     setPreferencesLoading(true);
     setPreferencesError(null);
     try {
-      const [profileResponse, reminderResponse] = await Promise.all([
+      const [profileResponse, reminderResponse, circlesResponse] = await Promise.all([
         fetch("/api/v1/profile"),
         fetch("/api/user/reminder-preferences"),
+        fetch("/api/v1/circles"),
       ]);
-      const [profileJson, reminderJson] = await Promise.all([
+      const [profileJson, reminderJson, circlesJson] = await Promise.all([
         profileResponse.json(),
         reminderResponse.json(),
+        circlesResponse.json().catch(() => ({ success: false })),
       ]);
       if (!profileResponse.ok || !profileJson.success) {
         throw new Error(profileJson.error ?? "Failed to load notification preferences");
@@ -67,6 +77,22 @@ export default function SettingsPage() {
       }
       setSmsEnabled(profileJson.data.smsNotificationsEnabled);
       setReminderPreferences(reminderJson.data);
+      if (circlesResponse.ok && circlesJson.success) {
+        const list = Array.isArray(circlesJson.data)
+          ? circlesJson.data
+          : Array.isArray(circlesJson.data?.circles)
+            ? circlesJson.data.circles
+            : [];
+        setCircles(
+          list
+            .filter((circle: unknown): circle is CircleSummary =>
+              Boolean(circle) && typeof (circle as CircleSummary).id === "string"
+            )
+            .map((circle: CircleSummary) => ({ id: circle.id, name: circle.name ?? "Unnamed circle" }))
+        );
+      } else {
+        setCircles([]);
+      }
     } catch (error) {
       setPreferencesError(error instanceof Error ? error.message : "Failed to load notification preferences");
     } finally {
@@ -190,6 +216,41 @@ export default function SettingsPage() {
     }
   };
 
+  const isCircleReminderEnabled = (circleId: string) => {
+    const override = reminderPreferences?.circleOverrides?.[circleId];
+    return override === undefined ? true : override;
+  };
+
+  const handleToggleCircleReminders = async (circleId: string, enabled: boolean) => {
+    if (!reminderPreferences) return;
+    const previousPreferences = reminderPreferences;
+    const nextPreferences: ReminderPreferences = {
+      ...previousPreferences,
+      circleOverrides: {
+        ...(previousPreferences.circleOverrides ?? {}),
+        [circleId]: enabled,
+      },
+    };
+    setReminderPreferences(nextPreferences);
+    setCircleSaving(circleId);
+    try {
+      const res = await fetch("/api/user/reminder-preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(nextPreferences),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.error ?? "Failed to update circle reminder preferences");
+      setReminderPreferences(json.data);
+      toast(`Reminders ${enabled ? "enabled" : "disabled"} for this circle`, "success");
+    } catch (error) {
+      setReminderPreferences(previousPreferences);
+      toast(error instanceof Error ? error.message : "Failed to update circle reminder preferences", "error");
+    } finally {
+      setCircleSaving(null);
+    }
+  };
+
   const handleToggleEmail = async (enabled: boolean) => {
     if (!reminderPreferences) return;
     const previousPreferences = reminderPreferences;
@@ -284,6 +345,41 @@ export default function SettingsPage() {
               />
             </div>
           </div>
+
+          {circles.length > 0 && (
+            <div className={styles.settingItem}>
+              <div className={styles.settingInfo}>
+                <h3 className={styles.settingName}>Per-Circle Reminders</h3>
+                <p className={styles.settingDesc}>
+                  Choose which circles send you contribution reminders. Disable a circle to opt out of its reminders.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {circles.map((circle) => {
+            const circleEnabled = isCircleReminderEnabled(circle.id);
+            return (
+              <div key={circle.id} className={styles.settingItem}>
+                <div className={styles.settingInfo}>
+                  <h3 className={styles.settingName}>{circle.name}</h3>
+                  <p className={styles.settingDesc}>
+                    Contribution reminders for this circle are {circleEnabled ? "enabled" : "disabled"}.
+                  </p>
+                </div>
+                <div className={styles.settingControl}>
+                  <Input
+                    type="checkbox"
+                    label={`Reminders for ${circle.name}`}
+                    checked={circleEnabled}
+                    onChange={(event) => handleToggleCircleReminders(circle.id, event.target.checked)}
+                    disabled={circleSaving === circle.id}
+                    aria-checked={circleEnabled}
+                  />
+                </div>
+              </div>
+            );
+          })}
 
           <div className={styles.notificationTypes}>
             <h4 className={styles.typesTitle}>You will receive SMS for:</h4>

@@ -245,6 +245,80 @@ export async function getSmsDeliveryStats(): Promise<SmsDeliveryStats> {
   };
 }
 
+export interface ReminderDeliveryStats {
+  total: number;
+  sent: number;
+  failed: number;
+  skipped: number;
+  delivery_rate: number;
+  by_type: Record<string, { total: number; sent: number; failed: number; skipped: number; delivery_rate: number }>;
+}
+
+/**
+ * Record the outcome of a contribution reminder delivery attempt.
+ * Outcomes are tracked per reminder type (e.g. "48h", "24h", "2h") so the
+ * analytics dashboard can report reminder delivery rates.
+ */
+export async function recordReminderDelivery(
+  reminderType: string,
+  status: "sent" | "failed" | "skipped",
+  circleId?: string,
+  userId?: string
+): Promise<void> {
+  try {
+    await query(
+      `INSERT INTO reminder_delivery_logs (reminder_type, status, circle_id, user_id)
+       VALUES ($1, $2, $3, $4)`,
+      [reminderType, status, circleId ?? null, userId ?? null]
+    );
+  } catch (err) {
+    // Analytics logging must never break reminder delivery.
+    logger.error({ err, reminderType, status }, "Failed to record reminder delivery outcome");
+  }
+}
+
+/**
+ * Fetch reminder delivery rate stats for the admin dashboard.
+ */
+export async function getReminderDeliveryStats(): Promise<ReminderDeliveryStats> {
+  const { rows } = await query<{ reminder_type: string; status: string; count: string }>(
+    `SELECT reminder_type, status, COUNT(*)::text as count
+     FROM reminder_delivery_logs
+     GROUP BY reminder_type, status`
+  );
+
+  const totals = { sent: 0, failed: 0, skipped: 0 };
+  const byType: ReminderDeliveryStats["by_type"] = {};
+
+  for (const row of rows) {
+    const count = parseInt(row.count, 10);
+    const type = row.reminder_type || "unknown";
+    if (!byType[type]) {
+      byType[type] = { total: 0, sent: 0, failed: 0, skipped: 0, delivery_rate: 0 };
+    }
+    if (row.status === "sent" || row.status === "failed" || row.status === "skipped") {
+      byType[type][row.status] += count;
+      totals[row.status] += count;
+    }
+    byType[type].total += count;
+  }
+
+  for (const type of Object.keys(byType)) {
+    const stats = byType[type];
+    stats.delivery_rate = stats.total > 0 ? Math.round((stats.sent / stats.total) * 10000) / 100 : 0;
+  }
+
+  const total = totals.sent + totals.failed + totals.skipped;
+  return {
+    total,
+    sent: totals.sent,
+    failed: totals.failed,
+    skipped: totals.skipped,
+    delivery_rate: total > 0 ? Math.round((totals.sent / total) * 10000) / 100 : 0,
+    by_type: byType,
+  };
+}
+
 /**
  * Fetch per-circle analytics for admins.
  */

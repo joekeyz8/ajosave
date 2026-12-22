@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import type { Circle } from "@/types";
 import type { MemberContributionStatus } from "@/server/services/admin.service";
+import { StreakBadge } from "@/components/member/StreakBadge";
 import styles from "./CircleAdminTab.module.css";
 
 interface Props {
@@ -180,6 +181,7 @@ export function CircleAdminTab({ circle }: Props) {
               <tr>
                 <th scope="col">Position</th>
                 <th scope="col">Member</th>
+                <th scope="col">Streak</th>
                 {cycleNumbers.map((n) => (
                   <th key={n} scope="col">
                     Cycle {n}
@@ -203,6 +205,12 @@ export function CircleAdminTab({ circle }: Props) {
                           <span className={styles.paidBadge}>Paid out ✓</span>
                         )}
                       </div>
+                    </td>
+                    <td>
+                      <StreakBadge
+                        streak={m.contributionStreak ?? 0}
+                        badges={m.streakBadges ?? []}
+                      />
                     </td>
                     {cycleNumbers.map((n) => (
                       <td key={n}>

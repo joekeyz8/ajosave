@@ -10,6 +10,8 @@ import type { Circle, Member } from "@/types";
 import { addPayoutJob } from "@/lib/queue/payoutQueue";
 import { withCronLock, CronLockError } from "./cron-lock";
 import { applyReputationDecay as _applyReputationDecay } from "./reputation.service";
+import { isReminderEnabledForCircle } from "./reminder-preferences.service";
+import { trackReminderDelivery } from "./analytics.service";
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -163,13 +165,16 @@ async function _processMissedContributions(): Promise<void> {
 type ReminderWindow = { hoursLeft: number; lowerHours: number; upperHours: number };
 
 const WINDOWS: ReminderWindow[] = [
+  { hoursLeft: 48, lowerHours: 47, upperHours: 49 },
   { hoursLeft: 24, lowerHours: 23, upperHours: 25 },
   { hoursLeft: 2, lowerHours: 1, upperHours: 3 },
 ];
 
 /**
- * Send contribution reminders for both the 24h and 2h windows.
+ * Send contribution reminders for the 48h, 24h and 2h windows before the
+ * contribution deadline (next_payout_at).
  * Idempotent: uses the contribution_reminders table to prevent duplicates.
+ * Respects per-circle reminder preferences and emits delivery analytics.
  * Per-circle errors are caught and logged; they do not abort the run.
  */
 export async function sendContributionReminders(): Promise<void> {
@@ -241,13 +246,53 @@ async function _sendContributionReminders(): Promise<void> {
           );
           if (reminderRows.length > 0) continue; // already reminded this window/cycle
 
+          // Respect per-circle reminder preferences (opt-out)
+          let enabled = true;
+          try {
+            enabled = await isReminderEnabledForCircle(member.userId, circle.id);
+          } catch (prefErr) {
+            logger.error(
+              `Failed to check reminder preferences for user ${member.userId} in circle ${circle.id}:`,
+              prefErr
+            );
+          }
+          if (!enabled) {
+            await trackReminderDelivery({
+              circleId: circle.id,
+              memberId: member.id,
+              userId: member.userId,
+              reminderType,
+              hoursLeft,
+              status: "skipped",
+              reason: "opted_out",
+            });
+            continue;
+          }
+
           // Send the reminder
-          await notifyContributionReminder(
-            member.userId,
-            circle.name,
-            circle.contributionUsdc,
-            hoursLeft
-          );
+          try {
+            await notifyContributionReminder(
+              member.userId,
+              circle.name,
+              circle.contributionUsdc,
+              hoursLeft
+            );
+          } catch (sendErr) {
+            logger.error(
+              `Failed to deliver ${reminderType} reminder to user ${member.userId} in circle ${circle.id}:`,
+              sendErr
+            );
+            await trackReminderDelivery({
+              circleId: circle.id,
+              memberId: member.id,
+              userId: member.userId,
+              reminderType,
+              hoursLeft,
+              status: "failed",
+              reason: sendErr instanceof Error ? sendErr.message : "unknown_error",
+            });
+            continue;
+          }
 
           // Record that we sent the reminder (idempotency insert)
           await query(
@@ -256,6 +301,15 @@ async function _sendContributionReminders(): Promise<void> {
              ON CONFLICT DO NOTHING`,
             [member.id, circle.currentCycle, reminderType]
           );
+
+          await trackReminderDelivery({
+            circleId: circle.id,
+            memberId: member.id,
+            userId: member.userId,
+            reminderType,
+            hoursLeft,
+            status: "sent",
+          });
         }
       } catch (error) {
         logger.error(`Failed to send contribution reminders for circle ${circle.id}:`, error);
