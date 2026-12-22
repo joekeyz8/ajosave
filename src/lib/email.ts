@@ -1074,3 +1074,232 @@ export async function sendCircleResumedEmail(
     text,
   });
 }
+
+/**
+ * Send email when a member enters a grace period after missing a contribution
+ */
+export async function sendGracePeriodStartedEmail(
+  email: string,
+  displayName: string,
+  circleName: string,
+  gracePeriodEndsAt: Date,
+  userId: string
+): Promise<void> {
+  const formattedExpiry = gracePeriodEndsAt.toLocaleString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8">
+        <style>
+          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+          .header { background: #F97316; color: white; padding: 20px; text-align: center; }
+          .content { padding: 20px; background: #f9fafb; }
+          .deadline { font-size: 20px; font-weight: bold; color: #F97316; text-align: center; margin: 20px 0; }
+          .button { display: inline-block; padding: 12px 24px; background: #4F46E5; color: white; text-decoration: none; border-radius: 6px; margin: 20px 0; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h1>⏳ Grace Period Started</h1>
+          </div>
+          <div class="content">
+            <p>Hi ${displayName},</p>
+            <p>You missed a contribution in the <strong>${circleName}</strong> circle. Your grace period has now started.</p>
+            <p>Please make your contribution before the grace period expires to avoid suspension:</p>
+            <div class="deadline">${formattedExpiry}</div>
+            <a href="${serverConfig.app.url}/circles" class="button">Make Contribution</a>
+            <p><strong>The Ajosave Team</strong></p>
+          </div>
+          ${getUnsubscribeFooterHtml(userId)}
+        </div>
+      </body>
+    </html>
+  `;
+
+  const text = `
+    Grace Period Started
+
+    Hi ${displayName},
+
+    You missed a contribution in the ${circleName} circle. Your grace period has now started.
+
+    Please make your contribution before the grace period expires to avoid suspension:
+    ${formattedExpiry}
+
+    Make your contribution: ${serverConfig.app.url}/circles
+
+    The Ajosave Team
+    ${getUnsubscribeFooterText(userId)}
+  `;
+
+  await sendEmail({
+    to: email,
+    subject: `Grace Period Started for ${circleName}`,
+    html,
+    text,
+  });
+}
+
+/**
+ * Send email when a member's grace period is about to expire
+ */
+export async function sendGracePeriodExpiringEmail(
+  email: string,
+  displayName: string,
+  circleName: string,
+  gracePeriodEndsAt: Date,
+  userId: string
+): Promise<void> {
+  const formattedExpiry = gracePeriodEndsAt.toLocaleString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8">
+        <style>
+          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+          .header { background: #EF4444; color: white; padding: 20px; text-align: center; }
+          .content { padding: 20px; background: #f9fafb; }
+          .deadline { font-size: 20px; font-weight: bold; color: #EF4444; text-align: center; margin: 20px 0; }
+          .button { display: inline-block; padding: 12px 24px; background: #4F46E5; color: white; text-decoration: none; border-radius: 6px; margin: 20px 0; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h1>⚠️ Grace Period Expiring Soon</h1>
+          </div>
+          <div class="content">
+            <p>Hi ${displayName},</p>
+            <p>Your grace period in the <strong>${circleName}</strong> circle is about to expire. If you don't make your contribution, you may be suspended from the circle.</p>
+            <div class="deadline">Expires: ${formattedExpiry}</div>
+            <a href="${serverConfig.app.url}/circles" class="button">Make Contribution Now</a>
+            <p><strong>The Ajosave Team</strong></p>
+          </div>
+          ${getUnsubscribeFooterHtml(userId)}
+        </div>
+      </body>
+    </html>
+  `;
+
+  const text = `
+    Grace Period Expiring Soon
+
+    Hi ${displayName},
+
+    Your grace period in the ${circleName} circle is about to expire. If you don't make your contribution, you may be suspended from the circle.
+
+    Expires: ${formattedExpiry}
+
+    Make your contribution now: ${serverConfig.app.url}/circles
+
+    The Ajosave Team
+    ${getUnsubscribeFooterText(userId)}
+  `;
+
+  await sendEmail({
+    to: email,
+    subject: `Grace Period Expiring Soon for ${circleName}`,
+    html,
+    text,
+  });
+}
+
+/**
+ * Send email when a requested activity statement is ready to download
+ */
+export async function sendStatementReadyEmail(
+  email: string,
+  displayName: string,
+  downloadUrl: string,
+  periodStart: Date,
+  periodEnd: Date,
+  userId: string
+): Promise<void> {
+  const formatDate = (date: Date) =>
+    date.toLocaleDateString("en-US", {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+
+  const periodLabel = `${formatDate(periodStart)} – ${formatDate(periodEnd)}`;
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8">
+        <style>
+          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+          .header { background: #4F46E5; color: white; padding: 20px; text-align: center; }
+          .content { padding: 20px; background: #f9fafb; }
+          .period { font-size: 18px; font-weight: bold; color: #4F46E5; text-align: center; margin: 20px 0; }
+          .button { display: inline-block; padding: 12px 24px; background: #4F46E5; color: white; text-decoration: none; border-radius: 6px; margin: 20px 0; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h1>📄 Your Activity Statement is Ready</h1>
+          </div>
+          <div class="content">
+            <p>Hi ${displayName},</p>
+            <p>Your activity statement is ready to download.</p>
+            <div class="period">Period: ${periodLabel}</div>
+            <p>It includes your contributions, payouts, fees, and penalties in a clear table format.</p>
+            <a href="${downloadUrl}" class="button">Download Statement</a>
+            <p>If the button doesn't work, copy and paste this link into your browser:<br><code style="font-size: 12px; word-break: break-all;">${downloadUrl}</code></p>
+            <p><strong>The Ajosave Team</strong></p>
+          </div>
+          ${getUnsubscribeFooterHtml(userId)}
+        </div>
+      </body>
+    </html>
+  `;
+
+  const text = `
+    Your Activity Statement is Ready
+
+    Hi ${displayName},
+
+    Your activity statement is ready to download.
+
+    Period: ${periodLabel}
+
+    It includes your contributions, payouts, fees, and penalties in a clear table format.
+
+    Download statement: ${downloadUrl}
+
+    The Ajosave Team
+    ${getUnsubscribeFooterText(userId)}
+  `;
+
+  await sendEmail({
+    to: email,
+    subject: `Your Activity Statement (${periodLabel}) is Ready`,
+    html,
+    text,
+  });
+}

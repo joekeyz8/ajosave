@@ -1,6 +1,31 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-export type DisplayCurrency = 'NGN' | 'USD' | 'GBP';
+export type DisplayCurrency = 'NGN' | 'USD' | 'GBP' | 'EUR';
+
+const SUPPORTED_CURRENCIES: readonly DisplayCurrency[] = ['NGN', 'USD', 'GBP', 'EUR'];
+
+const CURRENCY_LOCALES: Record<DisplayCurrency, string> = {
+  NGN: 'en-NG',
+  USD: 'en-US',
+  GBP: 'en-GB',
+  EUR: 'de-DE',
+};
+
+function isDisplayCurrency(value: unknown): value is DisplayCurrency {
+  return typeof value === 'string' && (SUPPORTED_CURRENCIES as readonly string[]).includes(value);
+}
+
+/**
+ * Shared currency formatter used across the app so amounts render consistently
+ * for every supported currency (NGN is whole-unit, others use 2 decimals).
+ */
+export function formatCurrencyAmount(amount: number, currency: DisplayCurrency): string {
+  return new Intl.NumberFormat(CURRENCY_LOCALES[currency] ?? 'en-US', {
+    style: 'currency',
+    currency,
+    maximumFractionDigits: currency === 'NGN' ? 0 : 2,
+  }).format(amount);
+}
 
 const STORAGE_KEY = 'display_currency';
 const FX_ENDPOINT = 'https://open.er-api.com/v6/latest/NGN';
@@ -21,7 +46,7 @@ interface FxState {
 function readStoredCurrency(): DisplayCurrency {
   if (typeof window === 'undefined') return 'NGN';
   const stored = window.localStorage.getItem(STORAGE_KEY);
-  if (stored === 'USD' || stored === 'GBP' || stored === 'NGN') return stored;
+  if (isDisplayCurrency(stored)) return stored;
   return 'NGN';
 }
 
@@ -124,17 +149,9 @@ export function useDisplayCurrency() {
     (amountNgn: number): string => {
       const converted = convertFromNgn(amountNgn);
       if (converted == null) {
-        return new Intl.NumberFormat('en-NG', {
-          style: 'currency',
-          currency: 'NGN',
-          maximumFractionDigits: 0,
-        }).format(amountNgn);
+        return formatCurrencyAmount(amountNgn, 'NGN');
       }
-      return new Intl.NumberFormat(displayCurrency === 'NGN' ? 'en-NG' : 'en-US', {
-        style: 'currency',
-        currency: displayCurrency,
-        maximumFractionDigits: displayCurrency === 'NGN' ? 0 : 2,
-      }).format(converted);
+      return formatCurrencyAmount(converted, displayCurrency);
     },
     [convertFromNgn, displayCurrency],
   );

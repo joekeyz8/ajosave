@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { query, transaction } from "@/lib/db";
 import { withErrorHandler, withSanitizedBody } from "@/server/middleware";
+import { serverConfig } from "@/lib/config";
 import { randomBytes } from "crypto";
 import type { ApiResponse } from "@/types";
 
@@ -10,7 +11,19 @@ export interface ReferralData {
   referralCode: string;
   referralCount: number;
   referredBy: string | null;
+  referralLink: string;
+  invitesSent: number;
+  joined: number;
+  rewardsEarned: number;
+  rewardsPending: number;
+  fraudPreventionRules: string[];
 }
+
+const FRAUD_PREVENTION_RULES = [
+  "1 referral per household",
+  "Referral codes cannot be used on your own account",
+  "Rewards are credited after the referred user completes their first contribution",
+];
 
 function generateCode(): string {
   return randomBytes(4).toString("hex").toUpperCase(); // e.g. "A3F2B1C9"
@@ -44,6 +57,23 @@ export const GET = withErrorHandler(async () => {
     [userId]
   );
 
+  const { rows: statsRows } = await query<{
+    invites_sent: string;
+    joined: string;
+    rewards_earned: string;
+    rewards_pending: string;
+  }>(
+    `SELECT
+       COUNT(*)::text AS invites_sent,
+       COUNT(*) FILTER (WHERE rewarded = TRUE)::text AS joined,
+       COALESCE(SUM(CASE WHEN rewarded = TRUE THEN reward_amount ELSE 0 END), 0)::text AS rewards_earned,
+       COALESCE(SUM(CASE WHEN rewarded = FALSE THEN reward_amount ELSE 0 END), 0)::text AS rewards_pending
+     FROM referrals
+     WHERE referrer_id = $1`,
+    [userId]
+  );
+  const stats = statsRows[0];
+
   let referredByName: string | null = null;
   if (userRows[0]?.referred_by) {
     const { rows: refRows } = await query<{ display_name: string }>(
@@ -53,12 +83,20 @@ export const GET = withErrorHandler(async () => {
     referredByName = refRows[0]?.display_name ?? null;
   }
 
+  const baseUrl = serverConfig.app.url.replace(/\/$/, "");
+
   return NextResponse.json<ApiResponse<ReferralData>>({
     success: true,
     data: {
       referralCode: code,
       referralCount: parseInt(countRows[0]?.count ?? "0", 10),
       referredBy: referredByName,
+      referralLink: `${baseUrl}/auth/signup?ref=${encodeURIComponent(code)}`,
+      invitesSent: parseInt(stats?.invites_sent ?? "0", 10),
+      joined: parseInt(stats?.joined ?? "0", 10),
+      rewardsEarned: parseInt(stats?.rewards_earned ?? "0", 10),
+      rewardsPending: parseInt(stats?.rewards_pending ?? "0", 10),
+      fraudPreventionRules: FRAUD_PREVENTION_RULES,
     },
   });
 });

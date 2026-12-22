@@ -1,8 +1,10 @@
 import logger from "@/lib/logger";
 import { query } from "@/lib/db";
-import { query } from "@/lib/db";
 import { randomUUID } from "crypto";
 import type { Contribution } from "@/types";
+import { convertFiatToUsdc } from "@/lib/fx";
+import { getPaymentProvider } from "@/server/services/payment-provider";
+import { grantReferralReward } from "@/server/services/referral.service";
 
 /* eslint-disable local/no-query-interpolation --
  * getContributionsByCircleFiltered builds WHERE clauses from a code-controlled
@@ -21,6 +23,8 @@ export interface ContributionRow {
   memberId: string;
   /** Currency of the contribution (e.g. NGN, USD). */
   currency?: string;
+  /** Fiat amount contributed in `currency`. */
+  amountFiat?: string;
   /** Timestamp of the confirmed payment (may differ from createdAt). */
   paidAt?: string | null;
 }
@@ -87,6 +91,7 @@ export async function getContributionsByCircleFiltered(
        c.created_at          AS "createdAt",
        c.paid_at             AS "paidAt",
        COALESCE(c.contribution_currency, 'NGN') AS "currency",
+       c.amount_fiat         AS "amountFiat",
        COALESCE(u.display_name, 'Unknown')     AS "memberName",
        m.id                  AS "memberId"
      FROM contributions c
@@ -140,6 +145,8 @@ export async function getContributionsByCircle(
        c.amount_usdc      AS "amountUsdc",
        c.status           AS "status",
        c.created_at       AS "createdAt",
+       COALESCE(c.contribution_currency, 'NGN') AS "currency",
+       c.amount_fiat      AS "amountFiat",
        COALESCE(u.display_name, 'Unknown') AS "memberName",
        m.id               AS "memberId"
      FROM contributions c
@@ -160,28 +167,143 @@ export async function getContributionsByCircle(
   return { data: rows, total };
 }
 
+/** Supported fiat contribution currencies. */
+export type ContributionCurrency = "NGN" | "USD" | "GBP" | "EUR";
+
+const SUPPORTED_CURRENCIES: readonly ContributionCurrency[] = [
+  "NGN",
+  "USD",
+  "GBP",
+  "EUR",
+];
+
+function normalizeCurrency(currency?: string | null): ContributionCurrency {
+  const upper = (currency ?? "NGN").toUpperCase();
+  return (SUPPORTED_CURRENCIES as readonly string[]).includes(upper)
+    ? (upper as ContributionCurrency)
+    : "NGN";
+}
+
 /**
  * Create a pending contribution record for a member in a cycle.
  * Uses ON CONFLICT to be idempotent — safe to call multiple times.
+ *
+ * The USDC amount is derived from the fiat amount using the live FX rate so
+ * that contributions in USD/GBP/EUR are recorded consistently on-chain.
  */
 export async function createContribution(
   circleId: string,
   memberId: string,
   cycleNumber: number,
-  amountUsdc: string,
-  paystackReference: string
+  amountFiat: string,
+  paymentReference: string,
+  currency: string = "NGN"
 ): Promise<Contribution> {
+  const normalizedCurrency = normalizeCurrency(currency);
+  const amountUsdc = await convertFiatToUsdc(amountFiat, normalizedCurrency);
+
   const { rows } = await query<Contribution>(
-    `INSERT INTO contributions (id, circle_id, member_id, cycle_number, amount_usdc, status, paystack_reference, created_at)
-     VALUES ($1, $2, $3, $4, $5, 'pending', $6, NOW())
+    `INSERT INTO contributions (id, circle_id, member_id, cycle_number, amount_usdc, amount_fiat, contribution_currency, status, paystack_reference, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, NOW())
      ON CONFLICT (member_id, cycle_number) DO UPDATE
-       SET paystack_reference = EXCLUDED.paystack_reference
+       SET paystack_reference = EXCLUDED.paystack_reference,
+           amount_usdc = EXCLUDED.amount_usdc,
+           amount_fiat = EXCLUDED.amount_fiat,
+           contribution_currency = EXCLUDED.contribution_currency
      RETURNING id, circle_id as "circleId", member_id as "memberId",
                cycle_number as "cycleNumber", amount_usdc as "amountUsdc",
+               amount_fiat as "amountFiat",
+               contribution_currency as "currency",
                status, tx_hash as "txHash", created_at as "createdAt"`,
-    [randomUUID(), circleId, memberId, cycleNumber, amountUsdc, paystackReference]
+    [
+      randomUUID(),
+      circleId,
+      memberId,
+      cycleNumber,
+      amountUsdc,
+      amountFiat,
+      normalizedCurrency,
+      paymentReference,
+    ]
   );
   return rows[0];
+}
+
+/**
+ * Initialize a fiat payment for a member's contribution, routing through the
+ * payment provider configured for the circle's contribution currency
+ * (Paystack for NGN, Stripe for USD/GBP/EUR).
+ */
+export async function initializeContributionPayment(
+  circleId: string,
+  memberId: string,
+  cycleNumber: number,
+  amountFiat: string,
+  currency: string = "NGN"
+): Promise<{ reference: string; provider: string; contribution: Contribution }> {
+  const normalizedCurrency = normalizeCurrency(currency);
+  const provider = getPaymentProvider(normalizedCurrency);
+
+  const { reference } = await provider.initializeTransaction({
+    amount: amountFiat,
+    currency: normalizedCurrency,
+    metadata: { circleId, memberId, cycleNumber },
+  });
+
+  const contribution = await createContribution(
+    circleId,
+    memberId,
+    cycleNumber,
+    amountFiat,
+    reference,
+    normalizedCurrency
+  );
+
+  return { reference, provider: provider.name, contribution };
+}
+
+/**
+ * Mark a contribution as confirmed and credit the referrer (if any).
+ * The referral reward is granted at most once per referred user and any
+ * failure in the referral flow is logged without failing the confirmation.
+ */
+export async function confirmContribution(
+  contributionId: string,
+  txHash?: string
+): Promise<Contribution | null> {
+  const { rows } = await query<Contribution & { userId: string }>(
+    `UPDATE contributions c
+        SET status = 'confirmed',
+            tx_hash = COALESCE($2, c.tx_hash),
+            paid_at = COALESCE(c.paid_at, NOW())
+       FROM members m
+      WHERE c.id = $1
+        AND m.id = c.member_id
+        AND c.status <> 'confirmed'
+     RETURNING c.id, c.circle_id as "circleId", c.member_id as "memberId",
+               c.cycle_number as "cycleNumber", c.amount_usdc as "amountUsdc",
+               c.amount_fiat as "amountFiat",
+               c.contribution_currency as "currency",
+               c.status, c.tx_hash as "txHash", c.created_at as "createdAt",
+               m.user_id as "userId"`,
+    [contributionId, txHash ?? null]
+  );
+
+  const contribution = rows[0];
+  if (!contribution) {
+    return null;
+  }
+
+  try {
+    await grantReferralReward(contribution.userId);
+  } catch (err) {
+    logger.error(
+      { err, contributionId, userId: contribution.userId },
+      "Failed to grant referral reward after contribution confirmation"
+    );
+  }
+
+  return contribution;
 }
 
 /**

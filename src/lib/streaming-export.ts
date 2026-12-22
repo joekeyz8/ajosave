@@ -75,6 +75,36 @@ export function createCsvStream<T extends Record<string, unknown>>(
   });
 }
 
+/** A single line item in an activity statement export. */
+export interface ActivityStatementRow {
+  date: string | Date;
+  type: "contribution" | "payout" | "fee" | "penalty";
+  description: string;
+  amount: number;
+  currency?: string;
+  reference?: string;
+}
+
+export const ACTIVITY_STATEMENT_COLUMNS: { key: keyof ActivityStatementRow & string; header: string }[] = [
+  { key: "date", header: "Date" },
+  { key: "type", header: "Type" },
+  { key: "description", header: "Description" },
+  { key: "amount", header: "Amount" },
+  { key: "currency", header: "Currency" },
+  { key: "reference", header: "Reference" },
+];
+
+/**
+ * Build a CSV stream for activity statement rows (contributions, payouts, fees, penalties),
+ * reusing the formula-injection escaping and row cap from createCsvStream.
+ */
+export function createActivityStatementCsvStream(
+  rows: AsyncIterable<ActivityStatementRow> | Iterable<ActivityStatementRow>,
+  options: Omit<CsvStreamOptions<ActivityStatementRow>, "columns"> = {}
+): ReadableStream<Uint8Array> {
+  return createCsvStream(rows, { ...options, columns: ACTIVITY_STATEMENT_COLUMNS });
+}
+
 /** Headers for an export download: no caching, no sniffing, attachment with a sanitised name. */
 export function exportResponseHeaders(filename: string): Record<string, string> {
   return {

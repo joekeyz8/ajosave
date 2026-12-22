@@ -1,11 +1,45 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import styles from "./page.module.css";
 import type { ProfileData } from "@/app/api/v1/profile/route";
 import type { ReferralData } from "@/app/api/referral/route";
+
+type ReferralDashboard = {
+  invitesSent: number;
+  invitesJoined: number;
+  rewardsEarned: string;
+  rewardsPending: string;
+};
+
+type ReferralApiResponse = ReferralData & {
+  dashboard?: Partial<ReferralDashboard>;
+  invitesSent?: number;
+  invitesJoined?: number;
+  rewardsEarned?: string;
+  rewardsPending?: string;
+};
+
+function CopyButton({ value, label = "Copy" }: { value: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    if (!value) return;
+    navigator.clipboard.writeText(value).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  };
+
+  return (
+    <button type="button" className="btn btn--secondary btn--sm" onClick={handleCopy} disabled={!value}>
+      {copied ? "Copied!" : label}
+    </button>
+  );
+}
 
 export default function ProfilePage() {
   const { status } = useSession();
@@ -21,9 +55,12 @@ export default function ProfilePage() {
   const [referralCode, setReferralCode] = useState("");
   const [referralMsg, setReferralMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [applyingCode, setApplyingCode] = useState(false);
-  const [copied, setCopied] = useState(false);
-  type Cert = { circleId: string; circleName: string; cyclesCompleted: number; totalSavedUsdc: string; txHash: string; issuedAt: string };
-  const [certificates, setCertificates] = useState<Cert[]>([]);
+  const [dashboard, setDashboard] = useState<ReferralDashboard>({
+    invitesSent: 0,
+    invitesJoined: 0,
+    rewardsEarned: "0",
+    rewardsPending: "0",
+  });
   const [certificates, setCertificates] = useState<import("@/server/services/certificate.service").Certificate[]>([]);
 
   useEffect(() => {
@@ -48,7 +85,17 @@ export default function ProfilePage() {
       });
     fetch("/api/referral")
       .then((r) => r.json())
-      .then((json) => { if (json.success) setReferral(json.data); });
+      .then((json) => {
+        if (!json.success) return;
+        const data = json.data as ReferralApiResponse;
+        setReferral(data);
+        setDashboard({
+          invitesSent: data.dashboard?.invitesSent ?? data.invitesSent ?? data.referralCount ?? 0,
+          invitesJoined: data.dashboard?.invitesJoined ?? data.invitesJoined ?? 0,
+          rewardsEarned: data.dashboard?.rewardsEarned ?? data.rewardsEarned ?? "0",
+          rewardsPending: data.dashboard?.rewardsPending ?? data.rewardsPending ?? "0",
+        });
+      });
     fetch("/api/v1/users/me/certificates")
       .then((r) => r.json())
       .then((json) => { if (json.success) setCertificates(json.data); })
@@ -70,12 +117,29 @@ export default function ProfilePage() {
       .catch(() => {});
   }, [profile?.stellarPublicKey]);
 
-  const handleCopyCode = () => {
-    if (!referral?.referralCode) return;
-    navigator.clipboard.writeText(referral.referralCode).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+  const referralLink = useMemo(() => {
+    if (!referral?.referralCode) return "";
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    return `${origin}/auth/register?ref=${encodeURIComponent(referral.referralCode)}`;
+  }, [referral?.referralCode]);
+
+  const handleShare = async () => {
+    if (!referralLink) return;
+    const shareData = {
+      title: "Join me on Stellar Save",
+      text: `Join me on Stellar Save using my referral code ${referral?.referralCode ?? ""}`,
+      url: referralLink,
+    };
+    try {
+      if (typeof navigator !== "undefined" && navigator.share) {
+        await navigator.share(shareData);
+      } else if (typeof navigator !== "undefined" && navigator.clipboard) {
+        await navigator.clipboard.writeText(referralLink);
+        setReferralMsg({ type: "success", text: "Referral link copied to clipboard!" });
+      }
+    } catch {
+      // User dismissed the share sheet; nothing to do.
+    }
   };
 
   const handleApplyCode = async (e: React.FormEvent) => {
@@ -200,28 +264,78 @@ export default function ProfilePage() {
           {referral ? (
             <>
               <p className={styles.referralDesc}>
-                Share your code and earn +5 reputation for every friend who joins.
+                Share your unique referral link and earn rewards when a friend completes their first contribution.
               </p>
+
               <div className={styles.referralCodeRow}>
                 <span className={styles.referralCode}>{referral.referralCode}</span>
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--sm"
-                  onClick={handleCopyCode}
-                >
-                  {copied ? "Copied!" : "Copy"}
+                <CopyButton value={referral.referralCode} label="Copy code" />
+              </div>
+
+              <div className={styles.referralCodeRow} style={{ marginTop: "var(--space-3)" }}>
+                <input
+                  className="input"
+                  readOnly
+                  value={referralLink}
+                  aria-label="Your referral link"
+                  onFocus={(e) => e.currentTarget.select()}
+                  style={{ flex: 1, fontSize: "0.875rem" }}
+                />
+                <CopyButton value={referralLink} label="Copy link" />
+                <button type="button" className="btn btn--primary btn--sm" onClick={handleShare}>
+                  Share
                 </button>
               </div>
-              <p className={styles.referralStat}>
-                Friends referred: <strong>{referral.referralCount}</strong>
-              </p>
+
+              {/* Dashboard */}
+              <div className={styles.statsGrid} style={{ marginTop: "var(--space-5)" }}>
+                <div className={styles.statItem}>
+                  <span className={styles.statValue}>{dashboard.invitesSent}</span>
+                  <span className={styles.statLabel}>Invites sent</span>
+                </div>
+                <div className={styles.statItem}>
+                  <span className={styles.statValue} style={{ color: "var(--color-success)" }}>
+                    {dashboard.invitesJoined}
+                  </span>
+                  <span className={styles.statLabel}>Joined</span>
+                </div>
+                <div className={styles.statItem}>
+                  <span className={styles.statValue}>{dashboard.rewardsEarned}</span>
+                  <span className={styles.statLabel}>Rewards earned</span>
+                </div>
+                <div className={styles.statItem}>
+                  <span className={styles.statValue} style={{ color: "var(--color-warning, #f59e0b)" }}>
+                    {dashboard.rewardsPending}
+                  </span>
+                  <span className={styles.statLabel}>Rewards pending</span>
+                </div>
+              </div>
+
+              <div
+                role="note"
+                style={{
+                  marginTop: "var(--space-4)",
+                  padding: "var(--space-3) var(--space-4)",
+                  borderRadius: "var(--radius-md)",
+                  background: "rgba(59, 130, 246, 0.08)",
+                  fontSize: "0.875rem",
+                }}
+              >
+                <strong>Referral rules:</strong>
+                <ul style={{ margin: "0.25rem 0 0 1.25rem", padding: 0 }}>
+                  <li>1 referral per household.</li>
+                  <li>Rewards are credited automatically once your referred friend completes their first contribution.</li>
+                  <li>Self-referrals and duplicate accounts are not eligible.</li>
+                </ul>
+              </div>
+
               {referral.referredBy && (
-                <p className={styles.referralStat}>
+                <p className={styles.referralStat} style={{ marginTop: "var(--space-3)" }}>
                   Referred by: <strong>{referral.referredBy}</strong>
                 </p>
               )}
               {!referral.referredBy && (
-                <form onSubmit={handleApplyCode} className={styles.referralForm}>
+                <form onSubmit={handleApplyCode} className={styles.referralForm} style={{ marginTop: "var(--space-3)" }}>
                   <input
                     className="input"
                     placeholder="Enter a referral code"

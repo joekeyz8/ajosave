@@ -7,6 +7,23 @@ import type { Circle } from "@/types";
 import type { MemberContributionStatus } from "@/server/services/admin.service";
 import styles from "./CircleAdminTab.module.css";
 
+type GraceMember = MemberContributionStatus & {
+  gracePeriodEndsAt?: string | null;
+};
+
+function formatRemaining(endsAt: string): string {
+  const ms = new Date(endsAt).getTime() - Date.now();
+  if (Number.isNaN(ms)) return "";
+  if (ms <= 0) return "expired";
+  const totalMinutes = Math.floor(ms / 60000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) return `${days}d ${hours}h remaining`;
+  if (hours > 0) return `${hours}h ${minutes}m remaining`;
+  return `${minutes}m remaining`;
+}
+
 interface Props {
   circle: Circle;
 }
@@ -37,13 +54,13 @@ function ContribPill({ status }: { status: ContribStatus | undefined }) {
 }
 
 export function CircleAdminTab({ circle }: Props) {
-  const [members, setMembers] = useState<MemberContributionStatus[]>([]);
+  const [members, setMembers] = useState<GraceMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // Remove member confirmation state
-  const [removeTarget, setRemoveTarget] = useState<MemberContributionStatus | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<GraceMember | null>(null);
   const [removing, setRemoving] = useState(false);
 
   // Payout trigger confirmation state
@@ -57,7 +74,7 @@ export function CircleAdminTab({ circle }: Props) {
       const res = await fetch(`/api/admin/circles/${circle.id}/members`);
       const json = await res.json();
       if (!json.success) throw new Error(json.error);
-      setMembers(json.data);
+      setMembers(json.data as GraceMember[]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load members");
     } finally {
@@ -123,6 +140,8 @@ export function CircleAdminTab({ circle }: Props) {
     (m) => m.position === circle.currentCycle && !m.hasReceivedPayout
   );
 
+  const graceMembers = members.filter((m) => !!m.gracePeriodEndsAt);
+
   return (
     <div className={styles.container}>
       {/* ── Feedback ── */}
@@ -156,6 +175,27 @@ export function CircleAdminTab({ circle }: Props) {
           >
             Trigger Payout
           </Button>
+        </div>
+      )}
+
+      {/* ── Grace period summary ── */}
+      {graceMembers.length > 0 && (
+        <div className={styles.graceSummary} role="status">
+          <span className={styles.graceSummaryTitle}>
+            In grace period ({graceMembers.length})
+          </span>
+          <span className={styles.graceSummaryList}>
+            {graceMembers
+              .map((m) => {
+                const remaining = m.gracePeriodEndsAt
+                  ? formatRemaining(m.gracePeriodEndsAt)
+                  : "";
+                return remaining
+                  ? `${m.displayName} (${remaining})`
+                  : m.displayName;
+              })
+              .join(", ")}
+          </span>
         </div>
       )}
 
@@ -193,6 +233,9 @@ export function CircleAdminTab({ circle }: Props) {
                 const contribByCycle = new Map(
                   m.contributions.map((c) => [c.cycleNumber, c.status as ContribStatus])
                 );
+                const graceRemaining = m.gracePeriodEndsAt
+                  ? formatRemaining(m.gracePeriodEndsAt)
+                  : null;
                 return (
                   <tr key={m.memberId}>
                     <td>{m.position ?? "—"}</td>
@@ -201,6 +244,18 @@ export function CircleAdminTab({ circle }: Props) {
                         <span className={styles.memberName}>{m.displayName}</span>
                         {m.hasReceivedPayout && (
                           <span className={styles.paidBadge}>Paid out ✓</span>
+                        )}
+                        {graceRemaining && (
+                          <span
+                            className={`${styles.pill} ${styles.pillGrace}`}
+                            title={
+                              m.gracePeriodEndsAt
+                                ? `Grace period ends ${new Date(m.gracePeriodEndsAt).toLocaleString()}`
+                                : undefined
+                            }
+                          >
+                            Grace period · {graceRemaining}
+                          </span>
                         )}
                       </div>
                     </td>

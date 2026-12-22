@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useFormPersistence } from "@/hooks/useFormPersistence";
+import { CONTRIBUTION_CURRENCIES, CURRENCY_SYMBOLS } from "@/lib/currency";
 import styles from "./CreateCircleForm.module.css";
 
 const FORM_STORAGE_KEY = "create-circle";
@@ -19,14 +20,19 @@ export function CreateCircleForm() {
 
   const form = useForm<CreateCircleInput>({
     resolver: zodResolver(createCircleSchema),
-    defaultValues: { cycleFrequency: "monthly" },
+    defaultValues: { cycleFrequency: "monthly", contributionCurrency: "NGN" },
   });
 
   const {
     register,
     handleSubmit,
+    watch,
     formState: { errors },
   } = form;
+
+  const selectedCurrency = watch("contributionCurrency") ?? "NGN";
+  const currencySymbol = CURRENCY_SYMBOLS[selectedCurrency] ?? selectedCurrency;
+=======
 
   // Persist form values to sessionStorage so they survive navigation / refresh.
   const { clearPersistedForm } = useFormPersistence(form, FORM_STORAGE_KEY);
@@ -69,13 +75,39 @@ export function CreateCircleForm() {
         {...register("name")}
       />
 
+      <div className="input-group">
+        <label className="input-label" htmlFor="contributionCurrency">
+          Contribution Currency
+          <span aria-hidden="true" style={{ color: "var(--color-error)", marginLeft: "0.25em" }}>
+            *
+          </span>
+        </label>
+        <select
+          id="contributionCurrency"
+          className="input"
+          aria-required="true"
+          {...register("contributionCurrency")}
+        >
+          {CONTRIBUTION_CURRENCIES.map((currency) => (
+            <option key={currency} value={currency}>
+              {currency} ({CURRENCY_SYMBOLS[currency]})
+            </option>
+          ))}
+        </select>
+        {errors.contributionCurrency?.message && (
+          <span className="input-error-msg" role="alert" aria-live="polite">
+            {errors.contributionCurrency.message}
+          </span>
+        )}
+      </div>
+
       <Input
-        label="Contribution Amount (₦)"
+        label={`Contribution Amount (${currencySymbol})`}
         type="number"
-        placeholder="10000"
+        placeholder={selectedCurrency === "NGN" ? "10000" : "100"}
         error={errors.contributionNgn?.message}
         required
-        hint="Minimum contribution amount in Nigerian Naira"
+        hint={`Minimum contribution amount in ${selectedCurrency}`}
         {...register("contributionNgn", { valueAsNumber: true })}
       />
 

@@ -62,6 +62,60 @@ export interface ReferralStats {
   referredBy: string | null;
 }
 
+export interface ReferralDashboard {
+  referralCode: string;
+  referralLink: string;
+  invitesSent: number;
+  joined: number;
+  rewardsEarned: number;
+  rewardsPending: number;
+  referredBy: string | null;
+}
+
+export interface ReferralFraudRule {
+  id: string;
+  label: string;
+  description: string;
+}
+
+/** Fraud prevention rules surfaced to users in the referral UI (Issue #569). */
+export const REFERRAL_FRAUD_RULES: readonly ReferralFraudRule[] = [
+  {
+    id: "household",
+    label: "1 referral per household",
+    description: "Only one referral reward is granted per household.",
+  },
+  {
+    id: "self_referral",
+    label: "No self-referrals",
+    description: "You cannot use your own referral code.",
+  },
+  {
+    id: "new_users",
+    label: "New users only",
+    description: "Referral codes can only be used during account creation.",
+  },
+  {
+    id: "velocity",
+    label: `Max ${VELOCITY_LIMIT_PER_24H} referrals per 24 hours`,
+    description: "Referral velocity is limited to prevent abuse.",
+  },
+  {
+    id: "ip_limit",
+    label: `Max ${IP_LIMIT_PER_24H} referrals per network per 24 hours`,
+    description: "Too many referrals from the same network are blocked.",
+  },
+  {
+    id: "use_limit",
+    label: "Limited code uses",
+    description: "Each referral code can only be used a limited number of times.",
+  },
+] as const;
+
+/** Reward credited to the referrer when the referee's first contribution is confirmed. */
+export const REFERRAL_REWARD_REPUTATION = 5;
+=======
+
 // ─── Velocity / use-limit thresholds ─────────────────────────────────────────
 
 const VELOCITY_LIMIT_PER_24H = 5;   // max referrals a referrer can make per 24 h
@@ -450,16 +504,20 @@ export async function grantReferralReward(referredUserId: string): Promise<void>
       return { fraud: "SAME_DEVICE" as const, referral, strikes: 0, suspended: false };
     }
 
-    // Mark as rewarded
-    await q(
-      `UPDATE referrals SET rewarded = TRUE, rewarded_at = NOW() WHERE id = $1`,
+    // Mark as rewarded (idempotent: only the first caller flips rewarded FALSE -> TRUE)
+    const { rows: updatedRows } = await q<{ id: string }>(
+      `UPDATE referrals
+       SET rewarded = TRUE, rewarded_at = NOW()
+       WHERE id = $1 AND rewarded = FALSE
+       RETURNING id`,
       [referral.id]
     );
+    if (!updatedRows[0]) return null;
 
-    // Award +5 reputation to referrer (capped at 100)
+    // Credit the referrer's reward balance (+5 reputation, capped at 100)
     await q(
-      "UPDATE users SET reputation_score = LEAST(reputation_score + 5, 100) WHERE id = $1",
-      [referral.referrer_id]
+      "UPDATE users SET reputation_score = LEAST(reputation_score + $2, 100) WHERE id = $1",
+      [referral.referrer_id, REFERRAL_REWARD_REPUTATION]
     );
     return null;
   });
@@ -581,5 +639,51 @@ export async function getReferralStats(userId: string): Promise<ReferralStats> {
     totalReferrals: parseInt(countRows.rows[0]?.count ?? "0", 10),
     referralsLast24h: parseInt(last24hRows.rows[0]?.count ?? "0", 10),
     referredBy: (referredByRows as { rows: { display_name: string }[] }).rows[0]?.display_name ?? null,
+  };
+}
+
+/**
+ * Build the shareable referral link for a referral code (Issue #569).
+ */
+export function buildReferralLink(code: string): string {
+  const base =
+    process.env.NEXT_PUBLIC_APP_URL?.replace(/\/+$/, "") ||
+    process.env.APP_URL?.replace(/\/+$/, "") ||
+    "";
+  return `${base}/signup?ref=${encodeURIComponent(code)}`;
+}
+
+/**
+ * Get the referral tracking dashboard for a user (Issue #569).
+ *
+ * - invitesSent: total referrals recorded for this referrer
+ * - joined: referrals where the referee has completed their first contribution
+ *   (i.e. the reward has been granted)
+ * - rewardsEarned: rewards already credited to the referrer
+ * - rewardsPending: rewards awaiting the referee's first contribution
+ */
+export async function getReferralDashboard(userId: string): Promise<ReferralDashboard> {
+  const stats = await getReferralStats(userId);
+
+  const { rows } = await query<{ joined: string; pending: string }>(
+    `SELECT
+       COUNT(*) FILTER (WHERE rewarded = TRUE)::text AS joined,
+       COUNT(*) FILTER (WHERE rewarded = FALSE AND flagged_for_review = FALSE)::text AS pending
+     FROM referrals
+     WHERE referrer_id = $1`,
+    [userId]
+  );
+
+  const joined = parseInt(rows[0]?.joined ?? "0", 10);
+  const pending = parseInt(rows[0]?.pending ?? "0", 10);
+
+  return {
+    referralCode: stats.referralCode,
+    referralLink: buildReferralLink(stats.referralCode),
+    invitesSent: stats.totalReferrals,
+    joined,
+    rewardsEarned: joined * REFERRAL_REWARD_REPUTATION,
+    rewardsPending: pending * REFERRAL_REWARD_REPUTATION,
+    referredBy: stats.referredBy,
   };
 }

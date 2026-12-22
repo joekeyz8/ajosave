@@ -15,6 +15,30 @@ const TOTAL_STEPS = 3;
 
 const STEP_LABELS = ["Basic Info", "Contribution", "Review"];
 
+// Supported contribution currencies and their display metadata.
+const CURRENCIES = [
+  { code: "NGN", label: "NGN — Nigerian Naira", symbol: "₦" },
+  { code: "USD", label: "USD — US Dollar", symbol: "$" },
+  { code: "GBP", label: "GBP — British Pound", symbol: "£" },
+  { code: "EUR", label: "EUR — Euro", symbol: "€" },
+] as const;
+
+type CurrencyCode = (typeof CURRENCIES)[number]["code"];
+
+const CURRENCY_SYMBOLS: Record<CurrencyCode, string> = {
+  NGN: "₦",
+  USD: "$",
+  GBP: "£",
+  EUR: "€",
+};
+
+function formatContribution(amount: number | undefined, currency: string | undefined): string {
+  if (amount === undefined || amount === null || Number.isNaN(amount)) return "—";
+  const symbol = CURRENCY_SYMBOLS[currency as CurrencyCode] ?? "";
+  const formatted = amount.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return symbol ? `${symbol}${formatted} ${currency}` : `${currency ?? ""} ${formatted}`.trim();
+}
+
 // Fields that belong to each step — used for per-step validation.
 const STEP_FIELDS: Record<number, (keyof CreateCircleInput)[]> = {
   1: ["name", "circleType", "maxMembers"],
@@ -48,8 +72,12 @@ export function CreateCircleWizard() {
     handleSubmit,
     trigger,
     getValues,
+    watch,
     formState: { errors },
   } = form;
+
+  const selectedCurrency = watch("contributionCurrency") ?? "NGN";
+  const selectedSymbol = CURRENCY_SYMBOLS[selectedCurrency as CurrencyCode] ?? "";
 
   // Persist wizard state to sessionStorage across refreshes. Restoration is
   // deferred (autoRestore: false) so we can prompt the user to continue or
@@ -234,17 +262,6 @@ export function CreateCircleWizard() {
             Step 2 — Contribution Settings
           </legend>
 
-          <Input
-            label="Contribution Amount"
-            type="number"
-            placeholder="10000"
-            error={errors.contributionAmount?.message}
-            required
-            autoFocus
-            hint="Minimum contribution amount"
-            {...register("contributionAmount", { valueAsNumber: true })}
-          />
-
           <div className="input-group">
             <label className="input-label" htmlFor="contributionCurrency">
               Currency
@@ -256,11 +273,37 @@ export function CreateCircleWizard() {
               aria-required="true"
               {...register("contributionCurrency")}
             >
-              <option value="NGN">NGN — Nigerian Naira</option>
-              <option value="GBP">GBP — British Pound</option>
-              <option value="USD">USD — US Dollar</option>
-              <option value="EUR">EUR — Euro</option>
+              {CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.label}
+                </option>
+              ))}
             </select>
+          </div>
+
+          <div className="input-group">
+            <label className="input-label" htmlFor="contributionAmount">
+              Contribution Amount ({selectedCurrency})
+              <span aria-hidden="true" style={{ color: "var(--color-error)", marginLeft: "0.25em" }}>*</span>
+            </label>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+              <span
+                aria-hidden="true"
+                style={{ fontSize: "1.125rem", fontWeight: 600, minWidth: "1.25rem" }}
+              >
+                {selectedSymbol}
+              </span>
+              <Input
+                id="contributionAmount"
+                type="number"
+                placeholder="10000"
+                error={errors.contributionAmount?.message}
+                required
+                autoFocus
+                hint={`Minimum contribution amount in ${selectedCurrency}`}
+                {...register("contributionAmount", { valueAsNumber: true })}
+              />
+            </div>
           </div>
 
           <div className="input-group">
@@ -329,9 +372,15 @@ export function CreateCircleWizard() {
               <dd className={styles.reviewValue}>{values.maxMembers ?? "—"}</dd>
             </div>
             <div className={styles.reviewRow}>
+              <dt className={styles.reviewLabel}>Currency</dt>
+              <dd className={styles.reviewValue}>
+                {values.contributionCurrency || "NGN"}
+              </dd>
+            </div>
+            <div className={styles.reviewRow}>
               <dt className={styles.reviewLabel}>Contribution</dt>
               <dd className={styles.reviewValue}>
-                {values.contributionCurrency} {values.contributionAmount?.toLocaleString() ?? "—"}
+                {formatContribution(values.contributionAmount, values.contributionCurrency)}
               </dd>
             </div>
             <div className={styles.reviewRow}>

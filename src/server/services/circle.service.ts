@@ -5,10 +5,26 @@ import type { CreateCircleInput } from "@/types/schemas";
 import { transaction, query } from "@/lib/db";
 import { getFiatPerUsdc } from "@/lib/fx";
 
+export const SUPPORTED_CURRENCIES = ["NGN", "USD", "GBP", "EUR"] as const;
+export type SupportedCurrency = (typeof SUPPORTED_CURRENCIES)[number];
+
+export function normalizeCurrency(currency?: string | null): SupportedCurrency {
+  const upper = (currency ?? "").toUpperCase();
+  return (SUPPORTED_CURRENCIES as readonly string[]).includes(upper)
+    ? (upper as SupportedCurrency)
+    : "NGN";
+}
+
 // Use live FX feed for exchange rate conversions
 export const ngnToUsdc = async (ngn: number) => {
   const ngnPerUsdc = await getFiatPerUsdc("NGN");
   return (ngn / ngnPerUsdc).toFixed(7);
+};
+
+// Convert a fiat amount in the given currency to USDC using the live FX feed
+export const fiatToUsdc = async (amount: number, currency: SupportedCurrency) => {
+  const fiatPerUsdc = await getFiatPerUsdc(currency);
+  return (amount / fiatPerUsdc).toFixed(7);
 };
 
 // ─── Database-backed circle store (all operations use PostgreSQL) ──────────
@@ -16,16 +32,23 @@ export const ngnToUsdc = async (ngn: number) => {
 export async function createCircle(creatorId: string, input: CreateCircleInput): Promise<Circle> {
   const id = randomUUID();
   const now = new Date();
+  const contributionCurrency = normalizeCurrency(input.contributionCurrency);
+  const contributionFiat = input.contributionFiat ?? input.contributionNgn;
+  const contributionUsdc = await fiatToUsdc(contributionFiat, contributionCurrency);
+  const gracePeriodHours = input.gracePeriodHours ?? 24;
   const circle: Circle = {
     id,
     name: input.name,
     creatorId,
-    contributionUsdc: ngnToUsdc(input.contributionNgn),
-    contributionNgn: input.contributionNgn,
+    contributionUsdc,
+    contributionFiat,
+    contributionCurrency,
+    contributionNgn: contributionCurrency === "NGN" ? contributionFiat : input.contributionNgn,
     maxMembers: input.maxMembers,
     cycleFrequency: input.cycleFrequency,
     status: "open",
     currentCycle: 0,
+    gracePeriodHours,
     createdAt: now,
     updatedAt: now,
   };
@@ -33,13 +56,109 @@ export async function createCircle(creatorId: string, input: CreateCircleInput):
   // Write to database
   await transaction(async (q) => {
     await q(
-      `INSERT INTO circles (id, name, creator_id, contribution_usdc, contribution_ngn, max_members, cycle_frequency, status, current_cycle, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'open', 0, $8, $9)`,
-      [id, input.name, creatorId, circle.contributionUsdc, input.contributionNgn, input.maxMembers, input.cycleFrequency, now, now]
+      `INSERT INTO circles (id, name, creator_id, contribution_usdc, contribution_fiat, contribution_currency, contribution_ngn, max_members, cycle_frequency, status, current_cycle, grace_period_hours, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'open', 0, $10, $11, $12)`,
+      [
+        id,
+        input.name,
+        creatorId,
+        circle.contributionUsdc,
+        contributionFiat,
+        contributionCurrency,
+        circle.contributionNgn,
+        input.maxMembers,
+        input.cycleFrequency,
+        gracePeriodHours,
+        now,
+        now,
+      ]
     );
   });
 
   return circle;
+}
+
+/**
+ * Return the contribution currency for a circle (defaults to NGN when the
+ * circle does not exist or the column is unset).
+ */
+export async function getCircleCurrency(circleId: string): Promise<SupportedCurrency> {
+  const result = await query<{ contribution_currency: string | null }>(
+    `SELECT contribution_currency FROM circles WHERE id = $1 AND deleted_at IS NULL`,
+    [circleId]
+  );
+  if (result.rowCount === 0) return "NGN";
+  return normalizeCurrency(result.rows[0].contribution_currency);
+}
+
+export interface GracePeriodStatus {
+  inGracePeriod: boolean;
+  gracePeriodHours: number;
+  gracePeriodEndsAt: Date | null;
+  remainingMs: number;
+}
+
+/**
+ * Determine whether a member is currently within the grace period for the
+ * circle's active cycle. The grace period starts at the cycle start
+ * (next_payout_at minus one cycle, or the member's joined_at when no cycle
+ * has started yet) and ends grace_period_hours later.
+ */
+export async function getGracePeriodStatus(
+  circleId: string,
+  userId: string,
+  now: Date = new Date()
+): Promise<GracePeriodStatus> {
+  const result = await query<{
+    grace_period_hours: number | null;
+    cycle_frequency: string;
+    current_cycle: number;
+    next_payout_at: Date | null;
+    joined_at: Date | null;
+  }>(
+    `SELECT c.grace_period_hours, c.cycle_frequency, c.current_cycle,
+            c.next_payout_at, m.joined_at
+     FROM circles c
+     LEFT JOIN members m ON m.circle_id = c.id AND m.user_id = $2 AND m.status = 'active'
+     WHERE c.id = $1 AND c.deleted_at IS NULL`,
+    [circleId, userId]
+  );
+
+  if (result.rowCount === 0) {
+    return { inGracePeriod: false, gracePeriodHours: 0, gracePeriodEndsAt: null, remainingMs: 0 };
+  }
+
+  const row = result.rows[0];
+  const gracePeriodHours = row.grace_period_hours ?? 24;
+
+  // Cycle start: one cycle before the next payout date, falling back to the
+  // member's join date when no payout has been scheduled yet.
+  let cycleStart: Date | null = null;
+  if (row.next_payout_at) {
+    const next = new Date(row.next_payout_at);
+    const start = new Date(next);
+    if (row.cycle_frequency === "weekly") start.setDate(start.getDate() - 7);
+    else if (row.cycle_frequency === "biweekly") start.setDate(start.getDate() - 14);
+    else start.setMonth(start.getMonth() - 1);
+    cycleStart = start;
+  } else if (row.joined_at) {
+    cycleStart = new Date(row.joined_at);
+  }
+
+  if (!cycleStart) {
+    return { inGracePeriod: false, gracePeriodHours, gracePeriodEndsAt: null, remainingMs: 0 };
+  }
+
+  const gracePeriodEndsAt = new Date(cycleStart.getTime() + gracePeriodHours * 60 * 60 * 1000);
+  const remainingMs = gracePeriodEndsAt.getTime() - now.getTime();
+  const inGracePeriod = remainingMs > 0 && now.getTime() >= cycleStart.getTime();
+
+  return {
+    inGracePeriod,
+    gracePeriodHours,
+    gracePeriodEndsAt,
+    remainingMs: Math.max(0, remainingMs),
+  };
 }
 
 export async function getCircleById(id: string): Promise<Circle | null> {
@@ -83,7 +202,7 @@ export async function getCircleById(id: string): Promise<Circle | null> {
     creatorId: row.creator_id,
     contributionUsdc: row.contribution_usdc,
     contributionFiat: row.contribution_fiat ?? row.contribution_ngn,
-    contributionCurrency: (row.contribution_currency as Circle["contributionCurrency"]) ?? "NGN",
+    contributionCurrency: normalizeCurrency(row.contribution_currency),
     contributionNgn: row.contribution_ngn,
     circleType: (row.circle_type as Circle["circleType"]) ?? "public",
     maxMembers: row.max_members,
@@ -106,6 +225,8 @@ export async function listOpenCircles(): Promise<Circle[]> {
     name: string;
     creator_id: string;
     contribution_usdc: string;
+    contribution_fiat: number;
+    contribution_currency: string;
     contribution_ngn: number;
     max_members: number;
     cycle_frequency: string;
@@ -113,12 +234,14 @@ export async function listOpenCircles(): Promise<Circle[]> {
     contract_id: string | null;
     current_cycle: number;
     next_payout_at: Date | null;
+    grace_period_hours: number;
     created_at: Date;
     updated_at: Date;
   }>(
-    `SELECT id, name, creator_id, contribution_usdc, contribution_ngn,
-            max_members, cycle_frequency, status, contract_id,
-            current_cycle, next_payout_at, created_at, updated_at
+    `SELECT id, name, creator_id, contribution_usdc, contribution_fiat,
+            contribution_currency, contribution_ngn, max_members,
+            cycle_frequency, status, contract_id, current_cycle,
+            next_payout_at, grace_period_hours, created_at, updated_at
      FROM circles
      WHERE status = 'open' AND deleted_at IS NULL
      ORDER BY created_at DESC`
@@ -128,6 +251,8 @@ export async function listOpenCircles(): Promise<Circle[]> {
     name: row.name,
     creatorId: row.creator_id,
     contributionUsdc: row.contribution_usdc,
+    contributionFiat: row.contribution_fiat ?? row.contribution_ngn,
+    contributionCurrency: normalizeCurrency(row.contribution_currency),
     contributionNgn: row.contribution_ngn,
     maxMembers: row.max_members,
     cycleFrequency: row.cycle_frequency as Circle["cycleFrequency"],
@@ -135,6 +260,7 @@ export async function listOpenCircles(): Promise<Circle[]> {
     contractId: row.contract_id ?? undefined,
     currentCycle: row.current_cycle,
     nextPayoutAt: row.next_payout_at ?? undefined,
+    gracePeriodHours: row.grace_period_hours ?? 24,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }));
@@ -188,9 +314,10 @@ export async function listCircles(filters: CircleFilters = {}): Promise<Circle[]
   }
 
   const sql = `
-    SELECT id, name, creator_id, contribution_usdc, contribution_ngn,
-           max_members, cycle_frequency, status, contract_id,
-           current_cycle, next_payout_at, created_at, updated_at
+    SELECT id, name, creator_id, contribution_usdc, contribution_fiat,
+           contribution_currency, contribution_ngn, max_members,
+           cycle_frequency, status, contract_id, current_cycle,
+           next_payout_at, grace_period_hours, created_at, updated_at
     FROM circles
     WHERE ${conditions.join(" AND ")}
     ORDER BY created_at DESC
@@ -201,6 +328,8 @@ export async function listCircles(filters: CircleFilters = {}): Promise<Circle[]
     name: string;
     creator_id: string;
     contribution_usdc: string;
+    contribution_fiat: number;
+    contribution_currency: string;
     contribution_ngn: number;
     max_members: number;
     cycle_frequency: string;
@@ -208,6 +337,7 @@ export async function listCircles(filters: CircleFilters = {}): Promise<Circle[]
     contract_id: string | null;
     current_cycle: number;
     next_payout_at: Date | null;
+    grace_period_hours: number;
     created_at: Date;
     updated_at: Date;
   }>(sql, params);
@@ -217,6 +347,8 @@ export async function listCircles(filters: CircleFilters = {}): Promise<Circle[]
     name: row.name,
     creatorId: row.creator_id,
     contributionUsdc: row.contribution_usdc,
+    contributionFiat: row.contribution_fiat ?? row.contribution_ngn,
+    contributionCurrency: normalizeCurrency(row.contribution_currency),
     contributionNgn: row.contribution_ngn,
     maxMembers: row.max_members,
     cycleFrequency: row.cycle_frequency as Circle["cycleFrequency"],
@@ -224,6 +356,7 @@ export async function listCircles(filters: CircleFilters = {}): Promise<Circle[]
     contractId: row.contract_id ?? undefined,
     currentCycle: row.current_cycle,
     nextPayoutAt: row.next_payout_at ?? undefined,
+    gracePeriodHours: row.grace_period_hours ?? 24,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }));
@@ -235,6 +368,8 @@ export async function getCirclesByUser(userId: string): Promise<Circle[]> {
     name: string;
     creator_id: string;
     contribution_usdc: string;
+    contribution_fiat: number;
+    contribution_currency: string;
     contribution_ngn: number;
     max_members: number;
     cycle_frequency: string;
@@ -242,12 +377,14 @@ export async function getCirclesByUser(userId: string): Promise<Circle[]> {
     contract_id: string | null;
     current_cycle: number;
     next_payout_at: Date | null;
+    grace_period_hours: number;
     created_at: Date;
     updated_at: Date;
   }>(
-    `SELECT DISTINCT c.id, c.name, c.creator_id, c.contribution_usdc, c.contribution_ngn,
-            c.max_members, c.cycle_frequency, c.status, c.contract_id,
-            c.current_cycle, c.next_payout_at, c.created_at, c.updated_at
+    `SELECT DISTINCT c.id, c.name, c.creator_id, c.contribution_usdc, c.contribution_fiat,
+            c.contribution_currency, c.contribution_ngn, c.max_members,
+            c.cycle_frequency, c.status, c.contract_id, c.current_cycle,
+            c.next_payout_at, c.grace_period_hours, c.created_at, c.updated_at
      FROM circles c
      LEFT JOIN members m ON c.id = m.circle_id AND m.status = 'active'
      WHERE (c.creator_id = $1 OR m.user_id = $1) AND c.deleted_at IS NULL
@@ -260,6 +397,8 @@ export async function getCirclesByUser(userId: string): Promise<Circle[]> {
     name: row.name,
     creatorId: row.creator_id,
     contributionUsdc: row.contribution_usdc,
+    contributionFiat: row.contribution_fiat ?? row.contribution_ngn,
+    contributionCurrency: normalizeCurrency(row.contribution_currency),
     contributionNgn: row.contribution_ngn,
     maxMembers: row.max_members,
     cycleFrequency: row.cycle_frequency as Circle["cycleFrequency"],
@@ -267,6 +406,7 @@ export async function getCirclesByUser(userId: string): Promise<Circle[]> {
     contractId: row.contract_id ?? undefined,
     currentCycle: row.current_cycle,
     nextPayoutAt: row.next_payout_at ?? undefined,
+    gracePeriodHours: row.grace_period_hours ?? 24,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }));
@@ -553,7 +693,7 @@ export async function deleteCircle(circleId: string, requesterId: string): Promi
       creatorId: row.creator_id,
       contributionUsdc: row.contribution_usdc,
       contributionFiat: row.contribution_fiat ?? row.contribution_ngn,
-      contributionCurrency: (row.contribution_currency as Circle["contributionCurrency"]) ?? "NGN",
+      contributionCurrency: normalizeCurrency(row.contribution_currency),
       contributionNgn: row.contribution_ngn,
       circleType: (row.circle_type as Circle["circleType"]) ?? "public",
       maxMembers: row.max_members,

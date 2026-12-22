@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { Circle, Member } from "@/types";
 import { CircleStatusBadge } from "@/components/ui/CircleStatusBadge";
 import { formatDate } from "@/lib/date-formatting";
+import { formatCurrency } from "@/lib/currency";
 import { useLocale } from "next-intl";
 import styles from "./CircleCard.module.css";
 
@@ -23,7 +24,7 @@ export function CircleCard({ circle, members, showJoin = false }: CircleCardProp
       </div>
 
       <div className={styles.amount}>
-        ₦{circle.contributionNgn.toLocaleString("en-NG")}
+        {formatCurrency(circle.contributionNgn, circle.contributionCurrency ?? "NGN", locale)}
         <span className={styles.freq}>/ {circle.cycleFrequency}</span>
       </div>
 

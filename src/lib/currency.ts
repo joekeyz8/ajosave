@@ -7,9 +7,41 @@ export type SupportedCurrency = "NGN" | "GBP" | "USD" | "EUR";
 
 /**
  * Currencies a user can choose to display contribution amounts in (diaspora mode).
- * NGN is the settlement currency Paystack charges; USD/GBP are display-only.
+ * NGN is the settlement currency Paystack charges; USD/GBP/EUR are display-only.
  */
-export type DisplayCurrency = "NGN" | "USD" | "GBP";
+export type DisplayCurrency = "NGN" | "USD" | "GBP" | "EUR";
+
+/** All currencies supported by the platform, in display order. */
+export const SUPPORTED_CURRENCIES: readonly SupportedCurrency[] = [
+  "NGN",
+  "USD",
+  "GBP",
+  "EUR",
+] as const;
+
+/** All currencies a user can select as a display currency, in display order. */
+export const DISPLAY_CURRENCIES: readonly DisplayCurrency[] = [
+  "NGN",
+  "USD",
+  "GBP",
+  "EUR",
+] as const;
+
+/** Locale used when formatting each currency. */
+const CURRENCY_LOCALES: Record<SupportedCurrency, string> = {
+  NGN: "en-NG",
+  USD: "en-US",
+  GBP: "en-GB",
+  EUR: "de-DE",
+};
+
+/** Number of fraction digits shown for each currency. */
+const CURRENCY_FRACTION_DIGITS: Record<SupportedCurrency, number> = {
+  NGN: 0,
+  USD: 2,
+  GBP: 2,
+  EUR: 2,
+};
 
 // Exchange rates to USDC (1 USDC = X currency units)
 // In production, fetch from a live API like CoinGecko, Binance, or a forex provider
@@ -80,17 +112,26 @@ export function getCurrencySymbol(currency: SupportedCurrency): string {
 }
 
 /**
- * Format currency amount for display
+ * Format currency amount for display using Intl.NumberFormat so the symbol,
+ * grouping and fraction digits are consistent across the circle UI.
+ * NGN is shown without decimals (e.g., "₦1,000"); USD/GBP/EUR with two
+ * decimals (e.g., "$1,000.00", "£1,000.00", "€1,000.00").
  * @param amount - Amount to format
  * @param currency - Currency code
- * @returns Formatted string (e.g., "₦1,000.00")
+ * @returns Formatted string
  */
 export function formatCurrency(amount: number, currency: SupportedCurrency): string {
-  const symbol = getCurrencySymbol(currency);
-  return `${symbol}${amount.toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  if (!isSupportedCurrency(currency)) {
+    throw new Error(`Unsupported currency: ${currency}`);
+  }
+  const fractionDigits = CURRENCY_FRACTION_DIGITS[currency];
+  const safeAmount = Number.isFinite(amount) ? amount : 0;
+  return new Intl.NumberFormat(CURRENCY_LOCALES[currency], {
+    style: "currency",
+    currency,
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  }).format(safeAmount);
 }
 
 /**
@@ -99,7 +140,7 @@ export function formatCurrency(amount: number, currency: SupportedCurrency): str
  * @returns true if supported
  */
 export function isSupportedCurrency(currency: string): currency is SupportedCurrency {
-  return ["NGN", "GBP", "USD", "EUR"].includes(currency);
+  return (SUPPORTED_CURRENCIES as readonly string[]).includes(currency);
 }
 
 /**
@@ -108,7 +149,7 @@ export function isSupportedCurrency(currency: string): currency is SupportedCurr
  * @returns true if supported for display
  */
 export function isDisplayCurrency(currency: string): currency is DisplayCurrency {
-  return ["NGN", "USD", "GBP"].includes(currency);
+  return (DISPLAY_CURRENCIES as readonly string[]).includes(currency);
 }
 
 /**
@@ -123,6 +164,21 @@ export function convertFromNgn(ngnAmount: number, target: DisplayCurrency): numb
   if (target === "NGN") return parseFloat(ngnAmount.toFixed(2));
   const usdc = ngnAmount / EXCHANGE_RATES.NGN;
   return parseFloat((usdc * EXCHANGE_RATES[target]).toFixed(2));
+}
+
+/**
+ * Convert a contribution amount from any supported fiat currency to USDC
+ * using the live FX rate table. Thin wrapper over fiatToUsdc that also
+ * validates the currency at runtime.
+ * @param amount - Amount in the selected fiat currency
+ * @param currency - Selected fiat currency (NGN, USD, GBP, EUR)
+ * @returns USDC amount as string with 7 decimal places
+ */
+export function contributionToUsdc(amount: number, currency: SupportedCurrency): string {
+  if (!isSupportedCurrency(currency)) {
+    throw new Error(`Unsupported currency: ${currency}`);
+  }
+  return fiatToUsdc(amount, currency);
 }
 
 /**

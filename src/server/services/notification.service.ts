@@ -13,6 +13,9 @@ import {
   sendCirclePausedSms,
   sendCircleResumedSms,
   sendWaitlistSpotOpenedSms,
+  sendGracePeriodStartedSms,
+  sendGracePeriodExpiringSoonSms,
+  sendStatementReadySms,
 } from "@/lib/sms";
 import {
   sendPayoutReminderEmail,
@@ -27,6 +30,9 @@ import {
   sendCircleResumedEmail,
   sendCircleCompletedEmail,
   sendInviteRedeemedEmail,
+  sendGracePeriodStartedEmail,
+  sendGracePeriodExpiringSoonEmail,
+  sendStatementReadyEmail,
 } from "@/lib/email";
 
 interface UserDetails {
@@ -506,5 +512,116 @@ export async function notifyWaitlistSpotOpened(
     await sendWaitlistSpotOpenedSms(user.phone, circleName, joinLink);
   } catch (error) {
     logger.error(`Failed to send waitlist notification to ${userId}:`, error);
+  }
+}
+
+/**
+ * Notify a member that their grace period has started after a missed contribution.
+ * Sends SMS and/or email according to the user's notification preferences.
+ */
+export async function notifyGracePeriodStarted(
+  userId: string,
+  circleName: string,
+  expiresAt: Date
+): Promise<void> {
+  const userDetails = await getUserDetails(userId);
+  if (!userDetails) return;
+
+  // Try SMS first
+  if (userDetails.smsNotificationsEnabled && userDetails.phone) {
+    try {
+      await sendGracePeriodStartedSms(userDetails.phone, circleName, expiresAt);
+    } catch (error) {
+      logger.error(`Failed to send grace period started SMS to ${userId}:`, error);
+    }
+  }
+
+  // Try email if enabled, has email
+  if (userDetails.emailNotificationsEnabled && userDetails.email) {
+    try {
+      await sendGracePeriodStartedEmail(
+        userDetails.email,
+        userDetails.displayName,
+        circleName,
+        expiresAt,
+        userId
+      );
+    } catch (error) {
+      logger.error(`Failed to send grace period started email to ${userId}:`, error);
+    }
+  }
+}
+
+/**
+ * Notify a member that their grace period is about to expire.
+ * Sends SMS and/or email according to the user's notification preferences.
+ */
+export async function notifyGracePeriodExpiringSoon(
+  userId: string,
+  circleName: string,
+  expiresAt: Date
+): Promise<void> {
+  const userDetails = await getUserDetails(userId);
+  if (!userDetails) return;
+
+  // Try SMS first
+  if (userDetails.smsNotificationsEnabled && userDetails.phone) {
+    try {
+      await sendGracePeriodExpiringSoonSms(userDetails.phone, circleName, expiresAt);
+    } catch (error) {
+      logger.error(`Failed to send grace period expiring soon SMS to ${userId}:`, error);
+    }
+  }
+
+  // Try email if enabled, has email
+  if (userDetails.emailNotificationsEnabled && userDetails.email) {
+    try {
+      await sendGracePeriodExpiringSoonEmail(
+        userDetails.email,
+        userDetails.displayName,
+        circleName,
+        expiresAt,
+        userId
+      );
+    } catch (error) {
+      logger.error(`Failed to send grace period expiring soon email to ${userId}:`, error);
+    }
+  }
+}
+
+/**
+ * Notify a user that their activity statement is ready for download.
+ * Delivers the download link via email and/or SMS according to preferences.
+ */
+export async function notifyStatementReady(
+  userId: string,
+  downloadUrl: string,
+  periodLabel: string
+): Promise<void> {
+  const userDetails = await getUserDetails(userId);
+  if (!userDetails) return;
+
+  // Try SMS first
+  if (userDetails.smsNotificationsEnabled && userDetails.phone) {
+    try {
+      await sendStatementReadySms(userDetails.phone, downloadUrl, periodLabel);
+    } catch (error) {
+      logger.error(`Failed to send statement ready SMS to ${userId}:`, error);
+    }
+  }
+
+  // Try email if enabled, has email
+  if (userDetails.emailNotificationsEnabled && userDetails.email) {
+    try {
+      await sendStatementReadyEmail(
+        userDetails.email,
+        userDetails.displayName,
+        downloadUrl,
+        periodLabel,
+        userId
+      );
+    } catch (error) {
+      logger.error(`Failed to send statement ready email to ${userId}:`, error);
+    }
   }
 }

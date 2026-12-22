@@ -21,13 +21,19 @@ client.interceptors.request.use((config) => {
 // Child span per Paystack HTTP call (#479)
 instrumentHttpClient(client, "paystack");
 
-// Map our currency codes to Paystack currency codes
-const PAYSTACK_CURRENCY_MAP: Record<SupportedCurrency, string> = {
+// Paystack is NGN-only for multi-currency routing (#567).
+// USD/GBP/EUR must be routed through the Stripe provider instead.
+const PAYSTACK_CURRENCY_MAP: Partial<Record<SupportedCurrency, string>> = {
   NGN: "NGN",
-  GBP: "GBP",
-  USD: "USD",
-  EUR: "EUR", // Note: Paystack may not support EUR directly, may need alternative provider
 };
+
+/**
+ * Returns true when the given currency should be processed by Paystack.
+ * All other currencies (USD, GBP, EUR) are handled by the Stripe provider.
+ */
+export function isPaystackCurrency(currency: SupportedCurrency): boolean {
+  return currency === "NGN";
+}
 
 /** Platform fee as a fraction (e.g. 0.005 = 0.5%). Configurable via PLATFORM_FEE_PERCENT. */
 export const PLATFORM_FEE_RATE =
@@ -41,6 +47,11 @@ export function calculatePlatformFee(amount: number): number {
   return Math.round(amount * PLATFORM_FEE_RATE);
 }
 
+/**
+ * Initialize a Paystack payment. Paystack only supports NGN; callers must route
+ * USD/GBP/EUR through the Stripe provider. Passing a non-NGN currency throws
+ * loudly rather than silently charging the wrong provider.
+ */
 export async function initializePayment(params: {
   email: string;
   amount: number;
@@ -49,8 +60,13 @@ export async function initializePayment(params: {
   callbackUrl: string;
   metadata?: Record<string, unknown>;
 }): Promise<{ authorizationUrl: string; reference: string; platformFee: number }> {
-  const amountInSmallestUnit = toSmallestUnit(params.amount, params.currency);
   const paystackCurrency = PAYSTACK_CURRENCY_MAP[params.currency];
+  if (!paystackCurrency) {
+    throw new Error(
+      `Paystack does not support currency ${params.currency}; route via Stripe provider`
+    );
+  }
+  const amountInSmallestUnit = toSmallestUnit(params.amount, params.currency);
   const platformFee = calculatePlatformFee(amountInSmallestUnit);
 
   const body: Record<string, unknown> = {

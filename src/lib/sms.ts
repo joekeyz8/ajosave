@@ -57,3 +57,55 @@ export async function sendWaitlistSpotOpenedSms(
     api_key: serverConfig.termii.apiKey,
   });
 }
+
+/** Notify a member that their grace period has started after a missed contribution. */
+export async function sendGracePeriodStartedSms(
+  phone: string,
+  circleName: string,
+  expiresAt: Date
+): Promise<void> {
+  await client.post("/sms/send", {
+    to: phone,
+    from: serverConfig.termii.senderId,
+    sms: `You missed a contribution in "${circleName}". Your grace period ends ${formatExpiry(expiresAt)}. Please contribute to avoid suspension.`,
+    type: "plain",
+    channel: "generic",
+    api_key: serverConfig.termii.apiKey,
+  });
+}
+
+/** Remind a member that their grace period is about to expire. */
+export async function sendGracePeriodExpiringSms(
+  phone: string,
+  circleName: string,
+  expiresAt: Date
+): Promise<void> {
+  await client.post("/sms/send", {
+    to: phone,
+    from: serverConfig.termii.senderId,
+    sms: `Reminder: your grace period in "${circleName}" expires ${formatExpiry(expiresAt)}. Contribute now to avoid suspension.`,
+    type: "plain",
+    channel: "generic",
+    api_key: serverConfig.termii.apiKey,
+  });
+}
+
+/** Deliver an activity statement download link once the export is ready. */
+export async function sendStatementReadySms(
+  phone: string,
+  downloadLink: string,
+  dateRange: { from: string; to: string }
+): Promise<void> {
+  await client.post("/sms/send", {
+    to: phone,
+    from: serverConfig.termii.senderId,
+    sms: `Your activity statement (${dateRange.from} to ${dateRange.to}) is ready. Download: ${downloadLink}`,
+    type: "plain",
+    channel: "generic",
+    api_key: serverConfig.termii.apiKey,
+  });
+}
+
+function formatExpiry(expiresAt: Date): string {
+  return expiresAt.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+}
