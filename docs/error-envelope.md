@@ -29,6 +29,10 @@ The `x-correlation-id` header is always set on error responses and matches the v
 
 ## Standard error codes
 
+The source of truth for error codes is the `ErrorCode` enum in [`src/types/errors.ts`](../src/types/errors.ts). Every error response must use a value from that enum — never a free-form string. The table below is a summary; if it ever disagrees with the enum, the enum wins.
+
+### Generic codes
+
 | Code               | HTTP Status | Factory helper      | Meaning                                               |
 | ------------------ | ----------- | ------------------- | ----------------------------------------------------- |
 | `BAD_REQUEST`      | 400         | `badRequest()`      | Malformed request or missing required fields.         |
@@ -39,6 +43,27 @@ The `x-correlation-id` header is always set on error responses and matches the v
 | `VALIDATION_ERROR` | 422         | `validationError()` | Input failed schema validation. Check `details`.      |
 | `RATE_LIMITED`     | 429         | `tooManyRequests()` | Too many requests in the sliding window.              |
 | `INTERNAL_ERROR`   | 500         | `internalError()`   | Unexpected server-side error.                         |
+
+### Domain-specific codes
+
+Prefer a domain-specific code over a generic one when the client needs to branch on the exact failure. Domain codes are still constructed with `new AppError(message, ErrorCode.X, status, details)` or the matching factory helper.
+
+| Code                        | HTTP Status | Meaning                                                              |
+| --------------------------- | ----------- | -------------------------------------------------------------------- |
+| `CIRCLE_NOT_FOUND`          | 404         | The requested circle does not exist or is not visible to the caller. |
+| `CIRCLE_FULL`               | 409         | The circle has reached its maximum member count.                     |
+| `ALREADY_MEMBER`            | 409         | The user is already a member of this circle.                         |
+| `NOT_CIRCLE_MEMBER`         | 403         | The user is not a member of this circle.                             |
+| `NOT_CIRCLE_ADMIN`          | 403         | The action requires circle admin privileges.                         |
+| `CONTRIBUTION_NOT_FOUND`    | 404         | The requested contribution does not exist.                           |
+| `CONTRIBUTION_ALREADY_PAID` | 409         | The contribution has already been paid.                              |
+| `PAYOUT_NOT_FOUND`          | 404         | The requested payout does not exist.                                 |
+| `PAYOUT_ALREADY_PROCESSED`  | 409         | The payout has already been processed.                               |
+| `KYC_NOT_VERIFIED`          | 403         | The user must complete KYC before performing this action.            |
+| `KYC_LIMIT_EXCEEDED`        | 403         | The action exceeds the user's current KYC tier limits.               |
+| `INSUFFICIENT_BALANCE`      | 400         | The account does not have enough funds for the operation.            |
+| `WALLET_NOT_CONNECTED`      | 400         | The user has no connected wallet.                                    |
+| `INVALID_SIGNATURE`         | 401         | The provided signature could not be verified.                        |
 
 ---
 
@@ -51,7 +76,22 @@ The `x-correlation-id` header is always set on error responses and matches the v
 {
   "success": false,
   "error": "Circle not found",
-  "code": "NOT_FOUND"
+  "code": "CIRCLE_NOT_FOUND"
+}
+```
+
+### 403 KYC Limit Exceeded
+
+```jsonc
+// HTTP 403
+{
+  "success": false,
+  "error": "This amount exceeds your current KYC tier limit",
+  "code": "KYC_LIMIT_EXCEEDED",
+  "details": {
+    "limit": 1000,
+    "requested": 2500
+  }
 }
 ```
 
@@ -102,25 +142,27 @@ Import factory helpers from `@/lib/errors`:
 
 ```typescript
 import { notFound, validationError, conflict, forbidden } from "@/lib/errors";
+import { ErrorCode } from "@/types/errors";
 
 // Throw — withErrorHandler middleware catches it and serialises the envelope
-throw notFound("Circle not found");
+throw notFound("Circle not found", ErrorCode.CIRCLE_NOT_FOUND);
 
 throw validationError("Invalid input", {
   fields: { amount: "Must be positive" },
 });
 
-throw conflict("Already a member of this circle");
+throw conflict("Already a member of this circle", ErrorCode.ALREADY_MEMBER);
 
-throw forbidden("Only the circle admin can trigger payouts");
+throw forbidden("Only the circle admin can trigger payouts", ErrorCode.NOT_CIRCLE_ADMIN);
 ```
 
 ### Using the `AppError` class directly
 
 ```typescript
 import { AppError } from "@/lib/errors";
+import { ErrorCode } from "@/types/errors";
 
-throw new AppError("Custom message", "CUSTOM_CODE", 418, { hint: "teapot" });
+throw new AppError("Custom message", ErrorCode.BAD_REQUEST, 418, { hint: "teapot" });
 ```
 
 ### Checking at catch sites
@@ -173,19 +215,20 @@ TypeScript clients can discriminate on the `success` field:
 
 ```typescript
 import type { ApiResponse } from "@/types";
+import { ErrorCode } from "@/types/errors";
 
 const res = await fetch("/api/circles");
 const body: ApiResponse<Circle[]> = await res.json();
 
 if (!body.success) {
   switch (body.code) {
-    case "NOT_FOUND":
+    case ErrorCode.CIRCLE_NOT_FOUND:
       showToast("Circle not found");
       break;
-    case "UNAUTHORIZED":
+    case ErrorCode.UNAUTHORIZED:
       router.push("/auth/login");
       break;
-    case "VALIDATION_ERROR":
+    case ErrorCode.VALIDATION_ERROR:
       setFieldErrors(body.details?.fields);
       break;
     default:

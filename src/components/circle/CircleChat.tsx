@@ -72,6 +72,17 @@ const toggleReaction = async (
   return json.data as ReactionCount[];
 };
 
+// Marks all chat messages in a circle as read for the current user.
+// Read state is private to the caller — the server never exposes it to
+// other members (no read receipts).
+const markChatRead = async (circleId: string): Promise<void> => {
+  const res = await fetch(`/api/circles/${circleId}/chat/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) throw new Error("Failed to mark chat as read");
+};
+
 function deduplicateById(messages: CircleMessage[]): CircleMessage[] {
   const seen = new Set<string>();
   return messages.filter((m) => {
@@ -339,6 +350,37 @@ export function CircleChat({
   );
 
   useRealtimeUpdates({ circleId, onChatMessage: handleChatMessage });
+
+  // Mark messages as read when the chat is viewed and whenever new messages
+  // arrive while it is open. Debounced so bursts of real-time messages only
+  // trigger a single request. Only active members can read the chat.
+  const readTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastMarkedCountRef = useRef<number>(-1);
+
+  useEffect(() => {
+    if (!isActiveMember) return;
+    if (allMessages.length === lastMarkedCountRef.current) return;
+
+    if (readTimerRef.current) clearTimeout(readTimerRef.current);
+    readTimerRef.current = setTimeout(() => {
+      lastMarkedCountRef.current = allMessages.length;
+      markChatRead(circleId)
+        .then(() => {
+          // Refresh unread counts; the real-time `chat:read` event also
+          // decrements the badge immediately for this user only.
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.circleChat(circleId) });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.circleUnreadCounts() });
+        })
+        .catch(() => {
+          // Non-critical — allow a retry on the next message/view.
+          lastMarkedCountRef.current = -1;
+        });
+    }, 300);
+
+    return () => {
+      if (readTimerRef.current) clearTimeout(readTimerRef.current);
+    };
+  }, [circleId, isActiveMember, allMessages.length, queryClient]);
 
   const mutation = useMutation<CircleMessage, Error, string>({
     mutationFn: (content: string) => sendMessage(circleId, content),

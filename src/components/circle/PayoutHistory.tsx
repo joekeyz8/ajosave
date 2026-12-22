@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { PayoutHistoryRow } from "@/server/services/payout.service";
 import { formatDate } from "@/lib/date-formatting";
 import { useLocale } from "next-intl";
+import { CopyButton } from "@/components/ui/CopyButton";
 import styles from "./PayoutHistory.module.css";
 
 const explorerNetwork =
@@ -72,7 +73,7 @@ export function PayoutHistory({ circleId, initialPayouts }: Props) {
               <td>{p.recipientName}</td>
               <td>{parseFloat(p.amountUsdc).toFixed(2)}</td>
               <td>{formatDate(new Date(p.paidAt), locale)}</td>
-              <td>
+              <td className={styles.txCell}>
                 <a
                   href={`${STELLAR_EXPLORER}/${p.txHash}`}
                   target="_blank"
@@ -82,6 +83,7 @@ export function PayoutHistory({ circleId, initialPayouts }: Props) {
                 >
                   {p.txHash.slice(0, 8)}…{p.txHash.slice(-6)}
                 </a>
+                <CopyButton value={p.txHash} label="Copy transaction hash" />
               </td>
             </tr>
           ))}
