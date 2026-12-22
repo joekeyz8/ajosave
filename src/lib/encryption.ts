@@ -29,11 +29,6 @@ export class PiiDecryptionError extends Error {
   }
 }
 
-const ALGORITHM = "aes-256-gcm";
-const IV_BYTES = 12; // 96-bit IV recommended for GCM
-const TAG_BYTES = 16;
-const ENCODING = "base64url" as const;
-
 function getEncryptionKey(): Buffer {
   const hex = process.env.PII_ENCRYPTION_KEY;
   if (!hex || hex.length !== 64) {
@@ -109,4 +104,49 @@ export function hmacIndexEquals(a: string, b: string): boolean {
   const bufB = Buffer.from(b);
   if (bufA.length !== bufB.length) return false;
   return timingSafeEqual(bufA, bufB);
+}
+
+// ---------------------------------------------------------------------------
+// TOTP 2FA helpers — Issue #612
+// ---------------------------------------------------------------------------
+
+/**
+ * Encrypt a TOTP shared secret (base32 string) for storage at rest.
+ * Reuses the AES-256-GCM PII encryption key; the secret is never stored in plaintext.
+ */
+export function encryptTotpSecret(secret: string): string {
+  return encrypt(secret);
+}
+
+/**
+ * Decrypt a stored TOTP shared secret.
+ * Throws PiiDecryptionError if the ciphertext was tampered with or the key is wrong.
+ */
+export function decryptTotpSecret(encryptedSecret: string): string {
+  return decrypt(encryptedSecret);
+}
+
+/**
+ * Hash a recovery code with a keyed HMAC-SHA256 so it can be stored and later verified.
+ * Recovery codes are normalised (trimmed, uppercased, dashes stripped) before hashing
+ * so user input is forgiving while the stored hash stays deterministic.
+ */
+export function hashRecoveryCode(code: string): string {
+  const normalized = normalizeRecoveryCode(code);
+  return createHmac("sha256", getHmacKey()).update(normalized, "utf8").digest(ENCODING);
+}
+
+/**
+ * Constant-time verification of a user-supplied recovery code against a stored hash.
+ */
+export function verifyRecoveryCode(code: string, storedHash: string): boolean {
+  const candidate = hashRecoveryCode(code);
+  const bufA = Buffer.from(candidate);
+  const bufB = Buffer.from(storedHash);
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function normalizeRecoveryCode(code: string): string {
+  return code.trim().replace(/[\s-]+/g, "").toUpperCase();
 }

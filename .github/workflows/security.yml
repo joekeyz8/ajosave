@@ -287,3 +287,124 @@ jobs:
           path: trusted-keys.txt
           if-no-files-found: ignore
           retention-days: 30
+
+  schema-drift:
+    name: Database Schema Drift Detection
+    runs-on: ubuntu-latest
+    # Weekly scheduled run only; schema drift is checked against the staging DB.
+    if: github.event_name == 'schedule'
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: drift
+          POSTGRES_PASSWORD: drift
+          POSTGRES_DB: drift_expected
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U drift -d drift_expected"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: drift
+      PGPASSWORD: drift
+      EXPECTED_DB: drift_expected
+      STAGING_DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SCHEMA_DRIFT_SLACK_WEBHOOK }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Run migrations against temporary database
+        run: |
+          set -euo pipefail
+          if [ ! -d migrations ]; then
+            echo "::error::migrations directory not found; cannot generate expected schema."
+            exit 1
+          fi
+          for file in $(find migrations -maxdepth 1 -name '*.sql' | sort); do
+            echo "Applying ${file}"
+            psql -v ON_ERROR_STOP=1 -d "${EXPECTED_DB}" -f "${file}"
+          done
+
+      - name: Dump normalized expected schema
+        run: |
+          set -euo pipefail
+          pg_dump --schema-only --no-owner --no-privileges --no-comments \
+            -d "${EXPECTED_DB}" > expected-schema.sql
+          # Normalize: strip volatile header lines and blank lines for stable diffs.
+          grep -vE '^(--|SET |SELECT pg_catalog\.set_config)' expected-schema.sql \
+            | sed '/^$/d' > expected-schema.normalized.sql
+
+      - name: Dump live staging schema
+        run: |
+          set -euo pipefail
+          if [ -z "${STAGING_DATABASE_URL:-}" ]; then
+            echo "::error::STAGING_DATABASE_URL secret is not configured."
+            exit 1
+          fi
+          pg_dump --schema-only --no-owner --no-privileges --no-comments \
+            "${STAGING_DATABASE_URL}" > live-schema.sql
+          grep -vE '^(--|SET |SELECT pg_catalog\.set_config)' live-schema.sql \
+            | sed '/^$/d' > live-schema.normalized.sql
+
+      - name: Diff expected vs live schema
+        id: diff
+        run: |
+          set -euo pipefail
+          if diff -u expected-schema.normalized.sql live-schema.normalized.sql > schema-drift.diff; then
+            echo "drift=false" >> "$GITHUB_OUTPUT"
+            echo "✅ No schema drift detected."
+          else
+            echo "drift=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Schema drift detected between migrations and staging database."
+            head -n 200 schema-drift.diff
+          fi
+
+      - name: Upload schema drift report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: schema-drift-report
+          path: |
+            schema-drift.diff
+            expected-schema.normalized.sql
+            live-schema.normalized.sql
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Post schema drift report to Slack
+        if: steps.diff.outputs.drift == 'true'
+        env:
+          DIFF_FILE: schema-drift.diff
+        run: |
+          set -euo pipefail
+          if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then
+            echo "::warning::SCHEMA_DRIFT_SLACK_WEBHOOK is not configured; skipping Slack notification."
+            exit 0
+          fi
+          # Truncate diff to stay within Slack message limits.
+          DIFF_SNIPPET=$(head -c 3000 "${DIFF_FILE}")
+          PAYLOAD=$(jq -n \
+            --arg text "⚠️ *Database schema drift detected* in staging (run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})" \
+            --arg diff "${DIFF_SNIPPET}" \
+            '{text: $text, blocks: [
+              {type: "section", text: {type: "mrkdwn", text: $text}},
+              {type: "section", text: {type: "mrkdwn", text: ("```" + $diff + "```")}}
+            ]}')
+          curl -fsS -X POST -H 'Content-Type: application/json' \
+            --data "${PAYLOAD}" "${SLACK_WEBHOOK_URL}"
+
+      - name: Fail on schema drift
+        if: steps.diff.outputs.drift == 'true'
+        run: |
+          echo "::error::Schema drift detected. See docs/migrations.md for the drift policy."
+          exit 1
