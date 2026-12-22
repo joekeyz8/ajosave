@@ -1,0 +1,142 @@
+name: Mobile Build (iOS & Android)
+
+# Builds the Capacitor native shells on every push to main.
+# Native shells load the deployed web app from the MOBILE_SERVER_URL repo
+# variable (see capacitor.config.ts). Store signing needs Apple/Google secrets
+# that are not configured here, so artifacts are unsigned debug builds.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:  # least-privilege CI tokens (#108)
+  contents: read
+
+concurrency:
+  group: mobile-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned Capacitor major; installed with --no-save so package-lock.json is untouched
+  CAPACITOR_VERSION: "7"
+
+jobs:
+  mobile-config-check:
+    name: Verify Store Checklist (config)
+    runs-on: ubuntu-latest
+    env:
+      CAPACITOR_SERVER_URL: ${{ vars.MOBILE_SERVER_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check capacitor.config.ts identity and web dir
+        run: |
+          set -euo pipefail
+          grep -q "appId: 'app.ajosave'" capacitor.config.ts \
+            || { echo "::error file=capacitor.config.ts::appId must be 'app.ajosave'"; exit 1; }
+          grep -q "appName: 'Ajosave'" capacitor.config.ts \
+            || { echo "::error file=capacitor.config.ts::appName must be 'Ajosave'"; exit 1; }
+          grep -q "webDir: 'out'" capacitor.config.ts \
+            || { echo "::error file=capacitor.config.ts::webDir must be 'out'"; exit 1; }
+
+      - name: Check production server URL is set and HTTPS
+        run: |
+          if [ -z "${CAPACITOR_SERVER_URL:-}" ]; then
+            echo "::error::Repo variable MOBILE_SERVER_URL is not set; native apps would ship with no web content."
+            exit 1
+          fi
+          case "$CAPACITOR_SERVER_URL" in
+            https://*) ;;
+            *) echo "::error::MOBILE_SERVER_URL must be an https:// URL"; exit 1 ;;
+          esac
+
+      - name: Check store icon (warning only until assets exist)
+        run: |
+          if [ ! -f public/icons/icon-1024.png ]; then
+            echo "::warning file=docs/mobile-store-checklist.md::public/icons/icon-1024.png (1024x1024, no alpha) is missing; required before store submission"
+          fi
+
+  android-build:
+    name: Android APK (ubuntu)
+    needs: mobile-config-check
+    runs-on: ubuntu-latest
+    env:
+      CAPACITOR_SERVER_URL: ${{ vars.MOBILE_SERVER_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+
+      - name: Install dependencies and Capacitor CLI
+        run: |
+          npm ci
+          npm install --no-save "@capacitor/core@${CAPACITOR_VERSION}" "@capacitor/cli@${CAPACITOR_VERSION}" "@capacitor/android@${CAPACITOR_VERSION}"
+
+      - name: Create web placeholder and generate Android project
+        run: |
+          mkdir -p out
+          echo '<!doctype html><title>Ajosave</title>' > out/index.html
+          [ -d android ] || npx cap add android
+          npx cap sync android
+
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajosave-android-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  ios-build:
+    name: iOS Simulator Build (macOS)
+    needs: mobile-config-check
+    runs-on: macos-latest
+    env:
+      CAPACITOR_SERVER_URL: ${{ vars.MOBILE_SERVER_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+
+      - name: Install dependencies and Capacitor CLI
+        run: |
+          npm ci
+          npm install --no-save "@capacitor/core@${CAPACITOR_VERSION}" "@capacitor/cli@${CAPACITOR_VERSION}" "@capacitor/ios@${CAPACITOR_VERSION}"
+
+      - name: Create web placeholder and generate iOS project
+        run: |
+          mkdir -p out
+          echo '<!doctype html><title>Ajosave</title>' > out/index.html
+          [ -d ios ] || npx cap add ios
+          npx cap sync ios
+
+      - name: Build for iOS Simulator (unsigned)
+        working-directory: ios/App
+        run: |
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$GITHUB_WORKSPACE/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Upload simulator app bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ajosave-ios-simulator-app
+          path: build/Build/Products/Debug-iphonesimulator/App.app
+          if-no-files-found: error
+          retention-days: 14

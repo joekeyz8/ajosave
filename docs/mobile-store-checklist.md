@@ -6,10 +6,10 @@ Checklist for submitting Ajosave to the Apple App Store and Google Play Store.
 
 ## Pre-Build
 
-- [ ] `capacitor.config.ts` — confirm `appId` (`app.ajosave`), `appName`, and `webDir` (`out`)
-- [ ] `next.config.mjs` — add `output: 'export'` and `trailingSlash: true` for static export
-- [ ] Run `npm run build` and verify the `out/` directory is generated
-- [ ] Run `npx cap sync` to copy web assets and plugins to native projects
+- [x] `capacitor.config.ts` — `appId` (`app.ajosave`), `appName`, and `webDir` (`out`) — CI: `mobile-config-check`
+- [x] Production server URL set via `MOBILE_SERVER_URL` repo variable (HTTPS) — CI: `mobile-config-check`
+- [ ] ~~`next.config.mjs` — add `output: 'export'`~~ Not applicable: the app has API routes and `src/middleware.ts`, which static export cannot serve. The native shell loads the deployed site instead.
+- [x] Placeholder `out/` directory and `npx cap sync` to copy plugins to native projects — CI: `android-build`, `ios-build`
 - [ ] App icons generated (1024×1024 PNG, no alpha) — place in `public/icons/`
 - [ ] Splash screens generated for all required sizes
 - [ ] Privacy Policy URL ready (required by both stores)

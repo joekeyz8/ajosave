@@ -1,16 +1,24 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
+// The native shell loads the deployed web app from CAPACITOR_SERVER_URL
+// (e.g. https://app.ajosave.com). Next.js API routes and middleware cannot be
+// statically exported, so `out/` is only a placeholder for `cap sync`.
+// Local dev: CAPACITOR_SERVER_URL=http://localhost:3000 npx cap run ios
+const serverUrl = process.env.CAPACITOR_SERVER_URL;
+
 const config: CapacitorConfig = {
   appId: 'app.ajosave',
   appName: 'Ajosave',
-  // Next.js static export output directory (run `next build` with `output: 'export'`)
+  // Placeholder asset directory required by `cap sync` (see CI workflow)
   webDir: 'out',
-  server: {
-    // For development: point to local Next.js dev server
-    // Remove this block for production builds
-    url: 'http://localhost:3000',
-    cleartext: true,
-  },
+  ...(serverUrl
+    ? {
+        server: {
+          url: serverUrl,
+          cleartext: serverUrl.startsWith('http://'),
+        },
+      }
+    : {}),
   plugins: {
     PushNotifications: {
       presentationOptions: ['badge', 'sound', 'alert'],
@@ -18,9 +26,6 @@ const config: CapacitorConfig = {
   },
   ios: {
     contentInset: 'automatic',
-  },
-  android: {
-    allowMixedContent: true,
   },
 };
 
