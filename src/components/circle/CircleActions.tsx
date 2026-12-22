@@ -5,39 +5,22 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { DestructiveConfirmModal } from "@/components/ui/DestructiveConfirmModal";
+import { InviteShareButtons } from "@/components/circle/InviteShareButtons";
 import styles from "./CircleActions.module.css";
 
 interface Props {
   circleId: string;
+  circleName: string;
   isCreator: boolean;
   isMember: boolean;
   status: string;
 }
 
-export function CircleActions({ circleId, isCreator, isMember, status }: Props) {
+export function CircleActions({ circleId, circleName, isCreator, isMember, status }: Props) {
   const router = useRouter();
   const [modal, setModal] = useState<"cancel" | "leave" | "pause" | "resume" | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [inviteCopied, setInviteCopied] = useState(false);
-
-  const handleCopyInvite = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/circles/${circleId}/invite`);
-      const json = await res.json();
-      if (!json.success) throw new Error(json.error);
-
-      await navigator.clipboard.writeText(json.data.inviteUrl);
-      setInviteCopied(true);
-      setTimeout(() => setInviteCopied(false), 3000);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to generate invite link");
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleCancel = async () => {
     setLoading(true);
@@ -114,14 +97,7 @@ export function CircleActions({ circleId, isCreator, isMember, status }: Props) 
     <>
       <div className={styles.actions}>
         {isCreator && status === "open" && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleCopyInvite}
-            disabled={loading}
-          >
-            {inviteCopied ? "Link Copied!" : "Copy Invite Link"}
-          </Button>
+          <InviteShareButtons circleId={circleId} circleName={circleName} />
         )}
         {canLeave && (
           <Button variant="ghost" size="sm" onClick={() => setModal("leave")}>

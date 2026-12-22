@@ -111,6 +111,7 @@ export default async function CircleDetailPage({ params }: Props) {
           {userId && (
             <CircleActions
               circleId={circle.id}
+              circleName={circle.name}
               isCreator={isCreator}
               isMember={isMember}
               status={circle.status}
