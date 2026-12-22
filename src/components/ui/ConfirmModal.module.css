@@ -42,3 +42,11 @@
 .confirmBtn:hover:not(:disabled) {
   background-color: #dc2626 !important;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay,
+  .modal {
+    animation: none !important;
+    transition: none !important;
+  }
+}

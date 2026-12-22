@@ -21,6 +21,7 @@ function's doc comment here alongside the code change.
 | `circle_started` | `(max_members: u32, amount: i128)` | `join` (last member) |
 | `contribution_made` | `(member: Address, amount: i128, cycle: u32)` | `contribute` |
 | `member_defaulted` | `(member: Address, cycle: u32)` | `payout` |
+| `MissedContribution` | `(member: Address, cycle: u32, missed_count: u32)` | missed-contribution detection path |
 | `payout_sent` | `(recipient: Address, pot: i128, cycle: u32)` | `payout` |
 | `circle_completed` | `()` (no data) | `payout` (final cycle) |
 | `reputation_updated` | `(member: Address, reputation: u32)` | internal `update_reputation` |
@@ -48,6 +49,18 @@ so current consumers keep working. Every topic above is in
 `AUDIT_TOPICS`/the dispatch switch in `event-indexer.service.ts`, and
 `hardening_tests.rs::every_entry_point_emits_event` asserts each public entry
 point emits its event.
+
+### `MissedContribution`
+
+Emitted whenever a member is marked as having missed a contribution cycle
+(the missed-contribution detection path). The payload is the positional tuple
+`(member: Address, cycle: u32, missed_count: u32)`, where `cycle` is the cycle
+that was missed and `missed_count` is the member's cumulative missed-cycle
+count after this miss. It is indexed by `event-indexer.service.ts` (topic
+`MissedContribution` in `AUDIT_TOPICS` and the dispatch switch) so off-chain
+indexers and members watching the contract directly can observe missed
+contributions without relying on the backend cron. An integration test asserts
+the event is emitted after the missed-contribution detection path runs.
 
 ## Known compatibility gap (found while adding this reference)
 

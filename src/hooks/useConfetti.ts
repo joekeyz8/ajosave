@@ -28,8 +28,8 @@ export function useConfetti(options: { duration?: number; density?: number } = {
     if (!canvas) return;
 
     // Respect prefers-reduced-motion
-    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (prefersReducedMotion) return;
+    const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (motionQuery.matches) return;
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -40,6 +40,8 @@ export function useConfetti(options: { duration?: number; density?: number } = {
 
     const particles: Particle[] = [];
     const startTime = Date.now();
+    let rafId: number | null = null;
+    let stopped = false;
 
     // Create initial particles
     for (let i = 0; i < density; i++) {
@@ -53,7 +55,22 @@ export function useConfetti(options: { duration?: number; density?: number } = {
       });
     }
 
+    const stopAnimation = () => {
+      stopped = true;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      particles.length = 0;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+
     const animate = () => {
+      if (stopped || motionQuery.matches) {
+        stopAnimation();
+        return;
+      }
+
       const elapsed = Date.now() - startTime;
 
       // Clear canvas
@@ -88,11 +105,24 @@ export function useConfetti(options: { duration?: number; density?: number } = {
       ctx.globalAlpha = 1;
 
       if (particles.length > 0 && elapsed < duration) {
-        requestAnimationFrame(animate);
+        rafId = requestAnimationFrame(animate);
+      } else {
+        rafId = null;
       }
     };
 
     animate();
+
+    // Stop the animation if the user enables reduced motion mid-animation
+    const handleMotionChange = (event: MediaQueryListEvent) => {
+      if (event.matches) stopAnimation();
+    };
+    if (typeof motionQuery.addEventListener === "function") {
+      motionQuery.addEventListener("change", handleMotionChange);
+    } else {
+      // Legacy Safari fallback
+      motionQuery.addListener(handleMotionChange);
+    }
 
     // Handle window resize
     const handleResize = () => {
@@ -101,7 +131,15 @@ export function useConfetti(options: { duration?: number; density?: number } = {
     };
 
     window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
+    return () => {
+      stopAnimation();
+      window.removeEventListener("resize", handleResize);
+      if (typeof motionQuery.removeEventListener === "function") {
+        motionQuery.removeEventListener("change", handleMotionChange);
+      } else {
+        motionQuery.removeListener(handleMotionChange);
+      }
+    };
   }, [duration, density]);
 
   return canvasRef;

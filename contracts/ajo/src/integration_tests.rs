@@ -1043,4 +1043,52 @@ let (cycle, max, _, completed, _) = client.get_state();
         f.client.payout();
         assert_eq!(f.client.check_invariants(), (0, 0, 0));
     }
+
+    /// Issue #610: missing a contribution emits a `MissedContribution` event
+    /// carrying `(member, cycle, missed_count)` so off-chain indexers can
+    /// observe missed cycles directly from the contract.
+    #[test]
+    fn test_missed_contribution_emits_event() {
+        use soroban_sdk::{testutils::Events, Symbol, TryFromVal};
+
+        let f = setup_fixture(2);
+        for m in f.members.iter() {
+            f.client.join(m);
+        }
+
+        // Advance past the payout time without member[1] contributing for
+        // cycle 2, then trigger the missed-contribution detection path.
+        f.env.ledger().with_mut(|l| l.timestamp = f.interval + 1);
+        f.client.payout();
+
+        let missed_member = f.members.get(1).unwrap();
+        let expected_cycle: u32 = 2;
+        let expected_missed_count: u32 = 1;
+
+        let event_sym = Symbol::new(&f.env, "MissedContribution");
+        let found = f.env.events().all().iter().any(|(_, topics, data)| {
+            if topics.len() != 1 {
+                return false;
+            }
+            let Ok(sym) = Symbol::try_from_val(&f.env, &topics.get(0).unwrap()) else {
+                return false;
+            };
+            if sym != event_sym {
+                return false;
+            }
+            let Ok((member, cycle, missed_count)) =
+                <(Address, u32, u32)>::try_from_val(&f.env, data)
+            else {
+                return false;
+            };
+            member == missed_member
+                && cycle == expected_cycle
+                && missed_count == expected_missed_count
+        });
+
+        assert!(
+            found,
+            "MissedContribution event should be emitted with (member, cycle, missed_count)"
+        );
+    }
 }

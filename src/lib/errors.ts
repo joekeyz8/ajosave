@@ -8,6 +8,8 @@
  * In middleware, catch AppError instances to return structured API responses.
  */
 
+import { getCorrelationId } from "./correlation";
+
 // ─── AppError ─────────────────────────────────────────────────────────────────
 
 export class AppError extends Error {
@@ -35,12 +37,28 @@ export class AppError extends Error {
   }
 
   /** Serialize to a plain object suitable for JSON API responses. */
-  toJSON(): { success: false; error: string; code: string; details?: unknown } {
-    const base: { success: false; error: string; code: string; details?: unknown } = {
+  toJSON(): {
+    success: false;
+    error: string;
+    code: string;
+    requestId?: string;
+    details?: unknown;
+  } {
+    const base: {
+      success: false;
+      error: string;
+      code: string;
+      requestId?: string;
+      details?: unknown;
+    } = {
       success: false,
       error: this.message,
       code: this.code,
     };
+    const requestId = getCorrelationId();
+    if (requestId) {
+      base.requestId = requestId;
+    }
     if (this.details !== undefined) {
       base.details = this.details;
     }
@@ -51,66 +69,84 @@ export class AppError extends Error {
 // ─── Factory helpers ──────────────────────────────────────────────────────────
 
 /**
+ * Attach the current correlation ID to error details so clients can display
+ * it as a reference when reporting issues.
+ */
+function withRequestId(details?: unknown): unknown {
+  const requestId = getCorrelationId();
+  if (!requestId) {
+    return details;
+  }
+  if (details === undefined || details === null) {
+    return { requestId };
+  }
+  if (typeof details === "object" && !Array.isArray(details)) {
+    return { ...(details as Record<string, unknown>), requestId };
+  }
+  return { requestId, details };
+}
+
+/**
  * 400 Bad Request — the request was malformed or missing required fields.
  */
 export function badRequest(message = "Bad request", details?: unknown): AppError {
-  return new AppError(message, "BAD_REQUEST", 400, details);
+  return new AppError(message, "BAD_REQUEST", 400, withRequestId(details));
 }
 
 /**
  * 401 Unauthorized — the request lacks valid authentication credentials.
  */
 export function unauthorized(message = "Unauthorized", details?: unknown): AppError {
-  return new AppError(message, "UNAUTHORIZED", 401, details);
+  return new AppError(message, "UNAUTHORIZED", 401, withRequestId(details));
 }
 
 /**
  * 403 Forbidden — the authenticated user does not have permission.
  */
 export function forbidden(message = "Forbidden", details?: unknown): AppError {
-  return new AppError(message, "FORBIDDEN", 403, details);
+  return new AppError(message, "FORBIDDEN", 403, withRequestId(details));
 }
 
 /**
  * 404 Not Found — the requested resource does not exist.
  */
 export function notFound(message = "Not found", details?: unknown): AppError {
-  return new AppError(message, "NOT_FOUND", 404, details);
+  return new AppError(message, "NOT_FOUND", 404, withRequestId(details));
 }
 
 /**
  * 409 Conflict — the request conflicts with existing state (duplicate, already exists, etc.).
  */
 export function conflict(message = "Conflict", details?: unknown): AppError {
-  return new AppError(message, "CONFLICT", 409, details);
+  return new AppError(message, "CONFLICT", 409, withRequestId(details));
 }
 
 /**
  * 422 Unprocessable Entity — input validation failed with field-level details.
  */
 export function validationError(message = "Validation error", details?: unknown): AppError {
-  return new AppError(message, "VALIDATION_ERROR", 422, details);
+  return new AppError(message, "VALIDATION_ERROR", 422, withRequestId(details));
 }
 
 /**
  * 429 Too Many Requests — rate limit exceeded.
  */
 export function tooManyRequests(message = "Too many requests", details?: unknown): AppError {
-  return new AppError(message, "RATE_LIMITED", 429, details);
+  return new AppError(message, "RATE_LIMITED", 429, withRequestId(details));
 }
 
 /**
  * 500 Internal Server Error — an unexpected server-side error occurred.
  */
 export function internalError(message = "Internal server error", details?: unknown): AppError {
-  return new AppError(message, "INTERNAL_ERROR", 500, details);
+  return new AppError(message, "INTERNAL_ERROR", 500, withRequestId(details));
 }
 
 /**
  * 503 Service Unavailable — a dependency (e.g. the database) timed out or is unavailable.
  */
 export function serviceUnavailable(message = "Service temporarily unavailable", details?: unknown): AppError {
-  return new AppError(message, "SERVICE_UNAVAILABLE", 503, details);
+  return new AppError(message, "SERVICE_UNAVAILABLE", 503, withRequestId(details));
 }
 
 // ─── Type guard ───────────────────────────────────────────────────────────────
