@@ -96,9 +96,13 @@ export const POST = withErrorHandler(async (req: NextRequest, ctx: unknown) => {
   const payUsdc = ((payFiat / fullFiat) * fullUsdc).toFixed(7);
 
   // Issue #422: Enforce KYC tier limits before accepting contribution
-  const contributionNgn = circle.contributionNgn;
+  // Judge the NGN value actually being paid now, not the full cycle amount.
+  // Partial payments scale the NGN amount the same way payUsdc is scaled above.
+  const payNgn = isPartial
+    ? Math.round((circle.contributionNgn * payFiat) / fullFiat)
+    : circle.contributionNgn;
   try {
-    await enforceKycContributionLimit(userId, contributionNgn);
+    await enforceKycContributionLimit(userId, payNgn);
   } catch (err) {
     if (err instanceof KycLimitError) {
       return NextResponse.json<ApiResponse<never>>(
