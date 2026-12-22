@@ -77,6 +77,8 @@ export default async function CircleDetailPage({ params }: Props) {
   const isActiveMember = members.some((m) => m.userId === userId && m.status === "active");
   const currencySymbol = getCurrencySymbol(circle.contributionCurrency as SupportedCurrency);
 
+  const isFull = members.length >= circle.maxMembers;
+
   // Load waitlist status for this user
   let isOnWaitlist = false;
   let waitlistPosition: number | null = null;
@@ -114,6 +116,7 @@ export default async function CircleDetailPage({ params }: Props) {
               isCreator={isCreator}
               isMember={isMember}
               status={circle.status}
+              isFull={isFull}
             />
           )}
         </div>
@@ -131,7 +134,7 @@ export default async function CircleDetailPage({ params }: Props) {
         )}
 
         {/* Show waitlist card when circle is full and the user is not already a member */}
-        {userId && !isMember && members.length >= circle.maxMembers && (
+        {userId && !isMember && isFull && (
           <div style={{ marginBottom: "var(--space-6)" }}>
             <CircleWaitlist
               circleId={circle.id}

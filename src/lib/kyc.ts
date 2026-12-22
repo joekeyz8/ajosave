@@ -61,6 +61,35 @@ export interface SmileWebhookPayload {
   PartnerParams: { user_id: string };
   signature: string;
   timestamp: string;
+  /** Human-readable rejection reason supplied by Smile Identity (optional). */
+  ResultText?: string;
+  /** Optional structured rejection details. */
+  ResultDetail?: { reason?: string; message?: string };
+}
+
+/** Numeric KYC tier used by the UI: 0 = unverified, 1 = basic, 2 = full. */
+export type KycTier = 0 | 1 | 2;
+
+/** Map a stored tier string (or number) to the 0/1/2 display tier. */
+export function toKycTier(tier: string | number | null | undefined): KycTier {
+  if (tier === 2 || tier === "2" || tier === "full") return 2;
+  if (tier === 1 || tier === "1" || tier === "basic") return 1;
+  return 0;
+}
+
+/** Map a display tier back to the stored tier string. */
+export function fromKycTier(tier: KycTier): "unverified" | "basic" | "full" {
+  if (tier === 2) return "full";
+  if (tier === 1) return "basic";
+  return "unverified";
+}
+
+export interface KycProfile {
+  status: KycStatus;
+  tier: KycTier;
+  submittedAt: string | null;
+  verifiedAt: string | null;
+  rejectionReason: string | null;
 }
 
 /**
@@ -87,16 +116,26 @@ export async function handleKycWebhook(
   const status: KycStatus = payload.ResultCode === "1012" ? "approved" : "rejected";
 
   // Derive tier from status (Issue #223):
-  // approved → full, rejected → unverified, pending is set on initiation
+  // approved → full (2), rejected → unverified (0), pending is set on initiation
   const tier = status === "approved" ? "full" : "unverified";
+
+  // Persist the rejection reason so the UI can show it with resubmission instructions.
+  const rejectionReason =
+    status === "rejected"
+      ? (payload.ResultDetail?.reason ??
+          payload.ResultDetail?.message ??
+          payload.ResultText ??
+          "Verification was not successful. Please review your documents and try again.")
+      : null;
 
   await query(
     `UPDATE users
      SET kyc_status = $1,
          kyc_tier = $2,
-         kyc_verified_at = CASE WHEN $1 = 'approved' THEN NOW() ELSE NULL END
+         kyc_verified_at = CASE WHEN $1 = 'approved' THEN NOW() ELSE NULL END,
+         kyc_rejection_reason = $4
      WHERE id = $3`,
-    [status, tier, userId]
+    [status, tier, userId, rejectionReason]
   );
 
   return { userId, status };
@@ -114,6 +153,44 @@ export async function getKycStatus(userId: string): Promise<KycStatus> {
 /** True if the user has approved KYC. */
 export async function isKycVerified(userId: string): Promise<boolean> {
   return (await getKycStatus(userId)) === "approved";
+}
+
+/** Returns the full KYC profile used by the settings UI. */
+export async function getKycProfile(userId: string): Promise<KycProfile> {
+  const { rows } = await query<{
+    kyc_status: KycStatus | null;
+    kyc_tier: string | number | null;
+    kyc_submitted_at: Date | string | null;
+    kyc_verified_at: Date | string | null;
+    kyc_rejection_reason: string | null;
+  }>(
+    `SELECT kyc_status, kyc_tier, kyc_submitted_at, kyc_verified_at, kyc_rejection_reason
+     FROM users WHERE id = $1`,
+    [userId]
+  );
+
+  const row = rows[0];
+  if (!row) {
+    return {
+      status: "none",
+      tier: 0,
+      submittedAt: null,
+      verifiedAt: null,
+      rejectionReason: null,
+    };
+  }
+
+  const status: KycStatus = row.kyc_status ?? "none";
+  const toIso = (v: Date | string | null): string | null =>
+    v == null ? null : v instanceof Date ? v.toISOString() : v;
+
+  return {
+    status,
+    tier: toKycTier(row.kyc_tier),
+    submittedAt: toIso(row.kyc_submitted_at),
+    verifiedAt: toIso(row.kyc_verified_at),
+    rejectionReason: status === "rejected" ? row.kyc_rejection_reason ?? null : null,
+  };
 }
 
 function requireEnv(name: string): string {

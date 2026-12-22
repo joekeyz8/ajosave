@@ -1,11 +1,47 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useSession } from "next-auth/react";
 import { DeleteAccountButton } from "@/components/ui/DeleteAccountButton";
+import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useToast } from "@/components/ui/Toast";
 import styles from "./page.module.css";
+
+interface KycLimits {
+  tier: number;
+  label: string;
+  dailyLimit: number;
+  monthlyLimit: number;
+  singleContributionLimit: number;
+}
+
+interface KycStatus {
+  kyc_status: "unverified" | "pending" | "verified" | "rejected";
+  kyc_tier: number;
+  rejection_reason?: string | null;
+  limits: KycLimits[];
+}
+
+const KYC_TIER_LABELS: Record<number, string> = {
+  0: "Unverified",
+  1: "Basic",
+  2: "Full",
+};
+
+const KYC_STATUS_LABELS: Record<KycStatus["kyc_status"], string> = {
+  unverified: "Not verified",
+  pending: "Pending review",
+  verified: "Verified",
+  rejected: "Rejected",
+};
+
+const formatNgn = (amount: number) =>
+  new Intl.NumberFormat("en-NG", {
+    style: "currency",
+    currency: "NGN",
+    maximumFractionDigits: 0,
+  }).format(amount);
 
 interface SessionInfo {
   id: string;
@@ -39,13 +75,104 @@ export default function SettingsPage() {
   const [sessionMessage, setSessionMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [revokingSession, setRevokingSession] = useState<string | null>(null);
   const [revokingAll, setRevokingAll] = useState(false);
+  const [kycStatus, setKycStatus] = useState<KycStatus | null>(null);
+  const [kycLoading, setKycLoading] = useState(true);
+  const [kycError, setKycError] = useState<string | null>(null);
+  const [kycModalOpen, setKycModalOpen] = useState(false);
+  const [kycDocumentType, setKycDocumentType] = useState("national_id");
+  const [kycDocumentNumber, setKycDocumentNumber] = useState("");
+  const [kycDocumentFile, setKycDocumentFile] = useState<File | null>(null);
+  const [kycSubmitting, setKycSubmitting] = useState(false);
+  const [kycSubmitError, setKycSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (session) {
       fetchSessions();
       fetchPreferences();
+      fetchKycStatus();
     }
   }, [session]);
+
+  useEffect(() => {
+    if (!session) return;
+    if (kycStatus?.kyc_status !== "pending") return;
+    const interval = setInterval(() => {
+      fetchKycStatus(true);
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [session, kycStatus?.kyc_status]);
+
+  const fetchKycStatus = async (silent = false) => {
+    if (!silent) {
+      setKycLoading(true);
+      setKycError(null);
+    }
+    try {
+      const res = await fetch("/api/v1/kyc/status");
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error ?? "Failed to load KYC status");
+      }
+      setKycStatus(json.data);
+      setKycError(null);
+    } catch (error) {
+      if (!silent) {
+        setKycError(error instanceof Error ? error.message : "Failed to load KYC status");
+      }
+    } finally {
+      if (!silent) {
+        setKycLoading(false);
+      }
+    }
+  };
+
+  const openKycModal = () => {
+    setKycSubmitError(null);
+    setKycDocumentType("national_id");
+    setKycDocumentNumber("");
+    setKycDocumentFile(null);
+    setKycModalOpen(true);
+  };
+
+  const closeKycModal = () => {
+    if (kycSubmitting) return;
+    setKycModalOpen(false);
+  };
+
+  const handleKycSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!kycDocumentFile) {
+      setKycSubmitError("Please select a document to upload.");
+      return;
+    }
+    if (!kycDocumentNumber.trim()) {
+      setKycSubmitError("Please enter your document number.");
+      return;
+    }
+    setKycSubmitting(true);
+    setKycSubmitError(null);
+    try {
+      const formData = new FormData();
+      formData.append("documentType", kycDocumentType);
+      formData.append("documentNumber", kycDocumentNumber.trim());
+      formData.append("document", kycDocumentFile);
+      const res = await fetch("/api/v1/kyc/verify", {
+        method: "POST",
+        body: formData,
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error ?? "Failed to submit KYC documents");
+      }
+      setKycModalOpen(false);
+      toast("KYC documents submitted for review", "success");
+      await fetchKycStatus(true);
+    } catch (error) {
+      setKycSubmitError(error instanceof Error ? error.message : "Failed to submit KYC documents");
+    } finally {
+      setKycSubmitting(false);
+    }
+  };
 
   const fetchPreferences = async () => {
     setPreferencesLoading(true);
@@ -300,6 +427,99 @@ export default function SettingsPage() {
         </section>
 
         <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>KYC Verification</h2>
+          {kycLoading ? (
+            <p role="status" aria-live="polite">Loading KYC status...</p>
+          ) : kycError ? (
+            <div role="alert" className={`${styles.message} ${styles.error}`}>
+              {kycError}
+            </div>
+          ) : kycStatus ? (
+            <>
+              <div className={styles.kycHeader}>
+                <div>
+                  <h3 className={styles.settingName}>
+                    Tier {kycStatus.kyc_tier} — {KYC_TIER_LABELS[kycStatus.kyc_tier] ?? "Unknown"}
+                  </h3>
+                  <p className={styles.settingDesc}>
+                    Status:{" "}
+                    <span
+                      className={`${styles.kycStatusBadge} ${styles[`kycStatus_${kycStatus.kyc_status}`]}`}
+                      aria-live="polite"
+                    >
+                      {KYC_STATUS_LABELS[kycStatus.kyc_status] ?? kycStatus.kyc_status}
+                    </span>
+                  </p>
+                </div>
+                {kycStatus.kyc_status !== "verified" && kycStatus.kyc_status !== "pending" && (
+                  <Button variant="primary" size="sm" onClick={openKycModal}>
+                    {kycStatus.kyc_status === "rejected" ? "Resubmit KYC" : "Upgrade KYC"}
+                  </Button>
+                )}
+              </div>
+
+              {kycStatus.kyc_status === "pending" && (
+                <div className={`${styles.message} ${styles.info}`} role="status" aria-live="polite">
+                  Your documents are being reviewed. This page will update automatically once a decision is made.
+                </div>
+              )}
+
+              {kycStatus.kyc_status === "rejected" && (
+                <div className={`${styles.message} ${styles.error}`} role="alert">
+                  <strong>Your KYC submission was rejected.</strong>
+                  {kycStatus.rejection_reason && (
+                    <p className={styles.kycRejectionReason}>Reason: {kycStatus.rejection_reason}</p>
+                  )}
+                  <p>
+                    Please check that your document is valid, unexpired, clearly legible, and that the
+                    document number matches exactly. Then resubmit using the button above.
+                  </p>
+                </div>
+              )}
+
+              <div className={styles.kycLimitsTableWrapper}>
+                <table className={styles.kycLimitsTable}>
+                  <caption className={styles.kycLimitsCaption}>Contribution limits by KYC tier (NGN)</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Tier</th>
+                      <th scope="col">Daily limit</th>
+                      <th scope="col">Monthly limit</th>
+                      <th scope="col">Single contribution</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {kycStatus.limits.map((limit) => (
+                      <tr
+                        key={limit.tier}
+                        className={limit.tier === kycStatus.kyc_tier ? styles.kycCurrentTierRow : undefined}
+                      >
+                        <th scope="row">
+                          Tier {limit.tier} — {limit.label}
+                          {limit.tier === kycStatus.kyc_tier && (
+                            <span className={styles.kycCurrentTag}>Current</span>
+                          )}
+                        </th>
+                        <td>{formatNgn(limit.dailyLimit)}</td>
+                        <td>{formatNgn(limit.monthlyLimit)}</td>
+                        <td>{formatNgn(limit.singleContributionLimit)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {kycStatus.kyc_tier < 2 && kycStatus.kyc_status !== "pending" && (
+                <p className={styles.settingDesc}>
+                  Upgrade your KYC tier to increase your contribution limits. You&apos;ll need a valid
+                  government-issued ID and a selfie for Tier 2 verification.
+                </p>
+              )}
+            </>
+          ) : null}
+        </section>
+
+        <section className={styles.section}>
           <h2 className={styles.sectionTitle}>Active Sessions</h2>
           <p className={styles.settingDesc}>
             Manage devices where you&apos;re currently signed in. You can sign out from individual devices or all devices at once.
@@ -405,6 +625,93 @@ export default function SettingsPage() {
           </div>
         </section>
       </div>
+
+      {kycModalOpen && (
+        <div
+          className={styles.modalOverlay}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="kyc-modal-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeKycModal();
+          }}
+        >
+          <div className={styles.modalContent}>
+            <h2 id="kyc-modal-title" className={styles.modalTitle}>
+              {kycStatus?.kyc_status === "rejected" ? "Resubmit KYC Documents" : "Upgrade KYC"}
+            </h2>
+            <form onSubmit={handleKycSubmit} className={styles.kycForm}>
+              <div className={styles.formField}>
+                <label htmlFor="kyc-document-type" className={styles.formLabel}>
+                  Document type
+                </label>
+                <select
+                  id="kyc-document-type"
+                  className={styles.formSelect}
+                  value={kycDocumentType}
+                  onChange={(event) => setKycDocumentType(event.target.value)}
+                  disabled={kycSubmitting}
+                >
+                  <option value="national_id">National ID</option>
+                  <option value="passport">Passport</option>
+                  <option value="drivers_license">Driver&apos;s License</option>
+                  <option value="voters_card">Voter&apos;s Card</option>
+                </select>
+              </div>
+
+              <div className={styles.formField}>
+                <label htmlFor="kyc-document-number" className={styles.formLabel}>
+                  Document number
+                </label>
+                <input
+                  id="kyc-document-number"
+                  type="text"
+                  className={styles.formInput}
+                  value={kycDocumentNumber}
+                  onChange={(event) => setKycDocumentNumber(event.target.value)}
+                  disabled={kycSubmitting}
+                  required
+                />
+              </div>
+
+              <div className={styles.formField}>
+                <label htmlFor="kyc-document-file" className={styles.formLabel}>
+                  Upload document (JPG, PNG or PDF)
+                </label>
+                <input
+                  id="kyc-document-file"
+                  type="file"
+                  accept="image/jpeg,image/png,application/pdf"
+                  className={styles.formInput}
+                  onChange={(event) => setKycDocumentFile(event.target.files?.[0] ?? null)}
+                  disabled={kycSubmitting}
+                  required
+                />
+              </div>
+
+              {kycSubmitError && (
+                <div role="alert" className={`${styles.message} ${styles.error}`}>
+                  {kycSubmitError}
+                </div>
+              )}
+
+              <div className={styles.modalActions}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={closeKycModal}
+                  disabled={kycSubmitting}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" loading={kycSubmitting} disabled={kycSubmitting}>
+                  Submit for review
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

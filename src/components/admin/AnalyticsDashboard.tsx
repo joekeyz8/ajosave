@@ -9,7 +9,17 @@ interface DailyAnalyticsRow {
   active_circles: number;
   completion_rate: number;
   default_rate: number;
+  active_users?: number;
+  circles_created?: number;
+  contributions_processed?: number;
+  ngn_contribution_volume?: string;
+  usdc_payout_volume?: string;
+  disputes_count?: number;
+  dispute_rate?: number;
+  circles_by_status?: Record<string, number>;
 }
+
+type TimeRange = "daily" | "weekly" | "monthly";
 
 interface CircleAnalytics {
   circleId: string;
@@ -42,6 +52,9 @@ export function AnalyticsDashboard() {
   const [sortKey, setSortKey] = useState<SortKey>("completionRate");
   const [sortOrder, setSortOrder] = useState<SortOrder>("desc");
 
+  // Time range toggle for daily metrics
+  const [timeRange, setTimeRange] = useState<TimeRange>("daily");
+
   // Chart tooltip states
   const [hoveredSavedPoint, setHoveredSavedPoint] = useState<DailyAnalyticsRow | null>(null);
   const [_hoveredCirclesPoint, _setHoveredCirclesPoint] = useState<DailyAnalyticsRow | null>(null);
@@ -49,7 +62,7 @@ export function AnalyticsDashboard() {
   useEffect(() => {
     async function fetchAnalytics() {
       try {
-        const res = await fetch("/api/admin/analytics");
+        const res = await fetch(`/api/admin/analytics?range=${timeRange}`);
         const json = await res.json();
         if (!json.success) {
           throw new Error(json.error || "Failed to fetch analytics");
@@ -64,7 +77,7 @@ export function AnalyticsDashboard() {
     }
 
     fetchAnalytics();
-  }, []);
+  }, [timeRange]);
 
   // Format currencies
   const formatCurrency = (val: string | number) => {
@@ -74,6 +87,63 @@ export function AnalyticsDashboard() {
       maximumFractionDigits: 2,
     })}`;
   };
+
+  const formatNgn = (val: string | number) => {
+    const num = typeof val === "string" ? parseFloat(val) : val;
+    return `₦${num.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  };
+
+  // Build a normalized SVG polyline path for a numeric series
+  const buildLinePath = (values: number[], chartWidth = 500, chartHeight = 180) => {
+    if (values.length < 2) return "";
+    const maxVal = Math.max(...values, 1);
+    return values
+      .map((v, idx) => {
+        const x = (idx / (values.length - 1)) * chartWidth;
+        const y = chartHeight - (v / maxVal) * chartHeight;
+        return `${x},${y}`;
+      })
+      .join(" ");
+  };
+
+  const dailyRows = data?.dailyAnalytics ?? [];
+
+  const activeUsersSeries = useMemo(
+    () => dailyRows.map((r) => Number(r.active_users ?? 0)),
+    [dailyRows]
+  );
+  const ngnVolumeSeries = useMemo(
+    () => dailyRows.map((r) => parseFloat(r.ngn_contribution_volume ?? "0") || 0),
+    [dailyRows]
+  );
+  const usdcPayoutSeries = useMemo(
+    () => dailyRows.map((r) => parseFloat(r.usdc_payout_volume ?? "0") || 0),
+    [dailyRows]
+  );
+  const disputeRateSeries = useMemo(
+    () => dailyRows.map((r) => Number(r.dispute_rate ?? 0)),
+    [dailyRows]
+  );
+
+  // Aggregate circles by status across the selected range
+  const circlesByStatus = useMemo(() => {
+    const totals: Record<string, number> = {};
+    for (const row of dailyRows) {
+      if (!row.circles_by_status) continue;
+      for (const [status, count] of Object.entries(row.circles_by_status)) {
+        totals[status] = (totals[status] ?? 0) + Number(count);
+      }
+    }
+    return Object.entries(totals).sort((a, b) => b[1] - a[1]);
+  }, [dailyRows]);
+
+  const maxStatusCount = useMemo(
+    () => Math.max(...circlesByStatus.map(([, count]) => count), 1),
+    [circlesByStatus]
+  );
 
   // Sort and filter circle data
   const sortedAndFilteredCircles = useMemo(() => {
@@ -201,7 +271,7 @@ export function AnalyticsDashboard() {
 
   // Handle export trigger
   const handleExport = () => {
-    window.open("/api/admin/analytics/export", "_blank");
+    window.open(`/api/admin/analytics/export?range=${timeRange}&format=csv`, "_blank");
   };
 
   return (
@@ -211,9 +281,24 @@ export function AnalyticsDashboard() {
           <h2 className={styles.chartTitle}>Circle Performance & Financial Health</h2>
           <p className={styles.chartSubtitle}>Monitor ROSCA completion rates, user default patterns, and savings volume growth.</p>
         </div>
-        <button className={styles.exportBtn} onClick={handleExport}>
-          📥 Export CSV Reports
-        </button>
+        <div className={styles.topRowActions}>
+          <div className={styles.rangeToggle} role="group" aria-label="Time range">
+            {(["daily", "weekly", "monthly"] as TimeRange[]).map((range) => (
+              <button
+                key={range}
+                type="button"
+                className={`${styles.rangeBtn} ${timeRange === range ? styles.rangeBtnActive : ""}`}
+                onClick={() => setTimeRange(range)}
+                aria-pressed={timeRange === range}
+              >
+                {range.charAt(0).toUpperCase() + range.slice(1)}
+              </button>
+            ))}
+          </div>
+          <button className={styles.exportBtn} onClick={handleExport}>
+            📥 Export CSV Reports
+          </button>
+        </div>
       </div>
 
       {/* Metric Cards Grid */}
@@ -377,6 +462,137 @@ export function AnalyticsDashboard() {
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Daily Metrics Charts Section */}
+      <div className={styles.chartsGrid}>
+        {/* Active Users */}
+        <div className={styles.chartCard}>
+          <div className={styles.chartHeader}>
+            <span className={styles.chartTitle}>Active Users ({timeRange})</span>
+            <span className={styles.chartSubtitle}>Pre-aggregated active user counts over the selected range.</span>
+          </div>
+          <div className={styles.chartBody}>
+            {activeUsersSeries.length > 1 ? (
+              <svg className={styles.interactiveChart} viewBox="0 0 500 180">
+                <polyline
+                  fill="none"
+                  stroke="#3b82f6"
+                  strokeWidth="3"
+                  points={buildLinePath(activeUsersSeries)}
+                />
+              </svg>
+            ) : (
+              <div className={styles.chartSubtitle}>Insufficient data to render active users.</div>
+            )}
+          </div>
+        </div>
+
+        {/* Circles by Status */}
+        <div className={styles.chartCard}>
+          <div className={styles.chartHeader}>
+            <span className={styles.chartTitle}>Circles by Status</span>
+            <span className={styles.chartSubtitle}>Distribution of circles across lifecycle states.</span>
+          </div>
+          <div className={styles.chartBody}>
+            {circlesByStatus.length > 0 ? (
+              <div className={styles.statusBars}>
+                {circlesByStatus.map(([status, count]) => (
+                  <div key={status} className={styles.statusBarRow}>
+                    <span className={styles.statusBarLabel}>{status}</span>
+                    <div className={styles.statusBarTrack}>
+                      <div
+                        className={styles.statusBarFill}
+                        style={{ width: `${(count / maxStatusCount) * 100}%` }}
+                      />
+                    </div>
+                    <span className={styles.statusBarValue}>{count}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className={styles.chartSubtitle}>No circle status data available.</div>
+            )}
+          </div>
+        </div>
+
+        {/* NGN Contribution Volume */}
+        <div className={styles.chartCard}>
+          <div className={styles.chartHeader}>
+            <span className={styles.chartTitle}>NGN Contribution Volume</span>
+            <span className={styles.chartSubtitle}>
+              {ngnVolumeSeries.length > 0
+                ? `Latest: ${formatNgn(ngnVolumeSeries[ngnVolumeSeries.length - 1])}`
+                : "No contribution volume data."}
+            </span>
+          </div>
+          <div className={styles.chartBody}>
+            {ngnVolumeSeries.length > 1 ? (
+              <svg className={styles.interactiveChart} viewBox="0 0 500 180">
+                <polyline
+                  fill="none"
+                  stroke="#f59e0b"
+                  strokeWidth="3"
+                  points={buildLinePath(ngnVolumeSeries)}
+                />
+              </svg>
+            ) : (
+              <div className={styles.chartSubtitle}>Insufficient data to render NGN volume.</div>
+            )}
+          </div>
+        </div>
+
+        {/* USDC Payout Volume */}
+        <div className={styles.chartCard}>
+          <div className={styles.chartHeader}>
+            <span className={styles.chartTitle}>USDC Payout Volume</span>
+            <span className={styles.chartSubtitle}>
+              {usdcPayoutSeries.length > 0
+                ? `Latest: ${formatCurrency(usdcPayoutSeries[usdcPayoutSeries.length - 1])}`
+                : "No payout volume data."}
+            </span>
+          </div>
+          <div className={styles.chartBody}>
+            {usdcPayoutSeries.length > 1 ? (
+              <svg className={styles.interactiveChart} viewBox="0 0 500 180">
+                <polyline
+                  fill="none"
+                  stroke="#8b5cf6"
+                  strokeWidth="3"
+                  points={buildLinePath(usdcPayoutSeries)}
+                />
+              </svg>
+            ) : (
+              <div className={styles.chartSubtitle}>Insufficient data to render USDC payouts.</div>
+            )}
+          </div>
+        </div>
+
+        {/* Dispute Rate */}
+        <div className={styles.chartCard}>
+          <div className={styles.chartHeader}>
+            <span className={styles.chartTitle}>Dispute Rate</span>
+            <span className={styles.chartSubtitle}>
+              {disputeRateSeries.length > 0
+                ? `Latest: ${disputeRateSeries[disputeRateSeries.length - 1].toFixed(1)}%`
+                : "No dispute data."}
+            </span>
+          </div>
+          <div className={styles.chartBody}>
+            {disputeRateSeries.length > 1 ? (
+              <svg className={styles.interactiveChart} viewBox="0 0 500 180">
+                <polyline
+                  fill="none"
+                  stroke="#ef4444"
+                  strokeWidth="3"
+                  points={buildLinePath(disputeRateSeries)}
+                />
+              </svg>
+            ) : (
+              <div className={styles.chartSubtitle}>Insufficient data to render dispute rate.</div>
+            )}
           </div>
         </div>
       </div>

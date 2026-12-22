@@ -22,8 +22,6 @@ export default function ProfilePage() {
   const [referralMsg, setReferralMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [applyingCode, setApplyingCode] = useState(false);
   const [copied, setCopied] = useState(false);
-  type Cert = { circleId: string; circleName: string; cyclesCompleted: number; totalSavedUsdc: string; txHash: string; issuedAt: string };
-  const [certificates, setCertificates] = useState<Cert[]>([]);
   const [certificates, setCertificates] = useState<import("@/server/services/certificate.service").Certificate[]>([]);
 
   useEffect(() => {
@@ -192,6 +190,55 @@ export default function ProfilePage() {
           <Link href="/statements" className="btn btn--secondary btn--sm" style={{ marginTop: "var(--space-4)" }}>
             📄 View Activity Statement
           </Link>
+        </section>
+
+        {/* ── Certificates ── */}
+        <section className="card" style={{ marginBottom: "var(--space-6)" }}>
+          <h2 className={styles.sectionTitle}>Certificates</h2>
+          {certificates.length === 0 ? (
+            <p className={styles.referralDesc}>
+              No completion certificates yet. Certificates are issued when a circle you belong to concludes.
+            </p>
+          ) : (
+            <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+              {certificates.map((cert) => (
+                <li
+                  key={cert.id}
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "var(--space-3)",
+                    padding: "var(--space-3) var(--space-4)",
+                    border: "1px solid var(--color-border)",
+                    borderRadius: "var(--radius-md)",
+                  }}
+                >
+                  <div>
+                    <strong>{cert.circleName}</strong>
+                    <div style={{ fontSize: "0.875rem", color: "var(--color-text-secondary)" }}>
+                      Completed{" "}
+                      {new Date(cert.completedAt).toLocaleDateString(undefined, {
+                        year: "numeric",
+                        month: "short",
+                        day: "numeric",
+                      })}
+                      {" · "}
+                      Payout: {cert.payoutAmount} USDC
+                    </div>
+                  </div>
+                  <a
+                    href={`/api/v1/certificates/${encodeURIComponent(cert.id)}/download`}
+                    className="btn btn--secondary btn--sm"
+                    download
+                  >
+                    Download Certificate
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
 
         {/* ── Referral ── */}

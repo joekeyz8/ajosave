@@ -226,7 +226,7 @@ export function AdminDashboard() {
                t === "disputes" ? `Disputes (${disputes.length})` :
                t === "support" ? `Support (${tickets.filter((x) => x.slaStatus === "breached").length} breached)` :
                t === "users" ? "Users" :
-               "Analytics"}
+               "Metrics"}
             </button>
           ))}
         </div>
