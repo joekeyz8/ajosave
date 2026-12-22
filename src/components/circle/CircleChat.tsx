@@ -18,6 +18,21 @@ interface CircleChatProps {
 
 const LIMIT = 50;
 
+/** Minimum interval between screen-reader announcements (ms). */
+const ANNOUNCE_THROTTLE_MS = 3000;
+
+/** Maximum length of the message preview included in an announcement. */
+const ANNOUNCE_PREVIEW_LENGTH = 80;
+
+function buildAnnouncement(message: CircleMessage): string {
+  const normalized = message.content.replace(/\s+/g, " ").trim();
+  const preview =
+    normalized.length > ANNOUNCE_PREVIEW_LENGTH
+      ? `${normalized.slice(0, ANNOUNCE_PREVIEW_LENGTH)}…`
+      : normalized;
+  return `New message from ${message.displayName}: ${preview}`;
+}
+
 const fetchMessages = async (
   circleId: string,
   limit: number,
@@ -296,6 +311,48 @@ export function CircleChat({
   const listRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
+  // Screen-reader announcement state (issue #594)
+  const [announcement, setAnnouncement] = useState("");
+  const lastAnnounceAtRef = useRef(0);
+  const pendingAnnouncementRef = useRef<string | null>(null);
+  const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const announce = useCallback((text: string) => {
+    const now = Date.now();
+    const elapsed = now - lastAnnounceAtRef.current;
+
+    if (elapsed >= ANNOUNCE_THROTTLE_MS) {
+      lastAnnounceAtRef.current = now;
+      pendingAnnouncementRef.current = null;
+      setAnnouncement(text);
+      return;
+    }
+
+    // Within the throttle window: keep only the most recent message and
+    // flush it once the window has elapsed.
+    pendingAnnouncementRef.current = text;
+    if (announceTimerRef.current === null) {
+      announceTimerRef.current = setTimeout(() => {
+        announceTimerRef.current = null;
+        const pending = pendingAnnouncementRef.current;
+        pendingAnnouncementRef.current = null;
+        if (pending) {
+          lastAnnounceAtRef.current = Date.now();
+          setAnnouncement(pending);
+        }
+      }, ANNOUNCE_THROTTLE_MS - elapsed);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (announceTimerRef.current !== null) {
+        clearTimeout(announceTimerRef.current);
+        announceTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const {
     data: queryData,
     isLoading,
@@ -328,14 +385,21 @@ export function CircleChat({
 
   const handleChatMessage = useCallback(
     (data: CircleMessage) => {
+      let isNew = false;
       setExtraMessages((prev) => {
         const alreadyInBase = messages.some((m) => m.id === data.id);
         const alreadyInExtra = prev.some((m) => m.id === data.id);
         if (alreadyInBase || alreadyInExtra) return prev;
+        isNew = true;
         return [...prev, data];
       });
+      // Only announce genuinely new messages from other users; the initial
+      // load and the current user's own posts are not announced.
+      if (isNew && data.userId !== currentUserId) {
+        announce(buildAnnouncement(data));
+      }
     },
-    [messages]
+    [messages, currentUserId, announce]
   );
 
   useRealtimeUpdates({ circleId, onChatMessage: handleChatMessage });
@@ -424,14 +488,24 @@ export function CircleChat({
           </p>
         )}
 
+        {/* Dedicated screen-reader live region for real-time announcements.
+            Kept in the DOM at all times; the message list itself is not a live
+            region so announcements are not duplicated. */}
+        <div
+          className={styles.srOnly}
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {announcement}
+        </div>
+
         {!isLoading && !isError && (
           <div
             ref={listRef}
             className={styles.messageList}
             role="log"
             aria-label="Chat messages"
-            aria-live="polite"
-            aria-relevant="additions"
           >
             {hasMore && (
               <div className={styles.loadEarlier}>

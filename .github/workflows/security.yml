@@ -287,3 +287,173 @@ jobs:
           path: trusted-keys.txt
           if-no-files-found: ignore
           retention-days: 30
+
+  terraform-plan:
+    name: Terraform Plan (infra/terraform)
+    runs-on: ubuntu-latest
+    # Skip when no Terraform credentials are configured (e.g. forks / unconfigured repos).
+    if: github.event_name == 'pull_request'
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_WORKING_DIR: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for Terraform configuration
+        id: tf_check
+        run: |
+          if [ -d "${TF_WORKING_DIR}" ] && find "${TF_WORKING_DIR}" -name '*.tf' -print -quit | grep -q .; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Terraform configuration found in ${TF_WORKING_DIR}; skipping plan."
+          fi
+
+      - name: Check for Terraform credentials
+        id: creds
+        if: steps.tf_check.outputs.present == 'true'
+        env:
+          TF_API_TOKEN: ${{ secrets.TF_API_TOKEN }}
+        run: |
+          if [ -n "${TF_API_TOKEN:-}" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::TF_API_TOKEN secret is not configured; skipping terraform plan."
+          fi
+
+      - name: Setup Terraform
+        if: steps.tf_check.outputs.present == 'true' && steps.creds.outputs.configured == 'true'
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.5"
+          terraform_wrapper: false
+
+      - name: Terraform fmt check
+        if: steps.tf_check.outputs.present == 'true' && steps.creds.outputs.configured == 'true'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init
+        if: steps.tf_check.outputs.present == 'true' && steps.creds.outputs.configured == 'true'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        env:
+          TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
+        run: terraform init -input=false -no-color
+
+      - name: Terraform validate
+        if: steps.tf_check.outputs.present == 'true' && steps.creds.outputs.configured == 'true'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: terraform validate -no-color
+
+      - name: Terraform plan
+        id: plan
+        if: steps.tf_check.outputs.present == 'true' && steps.creds.outputs.configured == 'true'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        env:
+          TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
+          TF_VAR_supabase_access_token: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          TF_VAR_supabase_org_id: ${{ vars.SUPABASE_ORG_ID }}
+          TF_VAR_upstash_email: ${{ secrets.UPSTASH_EMAIL }}
+          TF_VAR_upstash_api_key: ${{ secrets.UPSTASH_API_KEY }}
+          TF_VAR_vercel_api_token: ${{ secrets.VERCEL_API_TOKEN }}
+          TF_VAR_vercel_team_id: ${{ vars.VERCEL_TEAM_ID }}
+        run: |
+          set -o pipefail
+          terraform plan -input=false -no-color -lock=false -out=tfplan 2>&1 | tee plan.txt
+          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Post Terraform plan as PR comment
+        if: always() && steps.tf_check.outputs.present == 'true' && steps.creds.outputs.configured == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const planFile = path.join(process.env.TF_WORKING_DIR, 'plan.txt');
+            let output = '';
+            try {
+              output = fs.readFileSync(planFile, 'utf8');
+            } catch {
+              output = '⚠️ Could not read terraform plan output.';
+            }
+            const MAX = 60000;
+            if (output.length > MAX) {
+              output = output.slice(0, MAX) + '\n... (truncated)';
+            }
+            const exitCode = '${{ steps.plan.outputs.exit_code }}';
+            const status = exitCode === '0' ? '✅ Plan succeeded' : `❌ Plan failed (exit ${exitCode || 'unknown'})`;
+            const body = [
+              '### Terraform Plan',
+              `**Status:** ${status}`,
+              '',
+              '<details><summary>Show plan output</summary>',
+              '',
+              '```hcl',
+              output,
+              '```',
+              '',
+              '</details>',
+            ].join('\n');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
+
+      - name: Fail job if plan failed
+        if: steps.tf_check.outputs.present == 'true' && steps.creds.outputs.configured == 'true' && steps.plan.outputs.exit_code != '0'
+        run: |
+          echo "::error::terraform plan failed (exit ${{ steps.plan.outputs.exit_code }})."
+          exit 1
+
+  terraform-apply:
+    name: Terraform Apply (manual approval)
+    runs-on: ubuntu-latest
+    # Manual approval is enforced via the protected GitHub environment below
+    # (required reviewers must approve before this job runs).
+    environment: terraform-production
+    if: github.event_name == 'workflow_dispatch'
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_WORKING_DIR: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for Terraform configuration
+        id: tf_check
+        run: |
+          if [ -d "${TF_WORKING_DIR}" ] && find "${TF_WORKING_DIR}" -name '*.tf' -print -quit | grep -q .; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::error::No Terraform configuration found in ${TF_WORKING_DIR}."
+            exit 1
+          fi
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.5"
+          terraform_wrapper: false
+
+      - name: Terraform init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        env:
+          TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
+        run: terraform init -input=false -no-color
+
+      - name: Terraform apply
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        env:
+          TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
+          TF_VAR_supabase_access_token: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          TF_VAR_supabase_org_id: ${{ vars.SUPABASE_ORG_ID }}
+          TF_VAR_upstash_email: ${{ secrets.UPSTASH_EMAIL }}
+          TF_VAR_upstash_api_key: ${{ secrets.UPSTASH_API_KEY }}
+          TF_VAR_vercel_api_token: ${{ secrets.VERCEL_API_TOKEN }}
+          TF_VAR_vercel_team_id: ${{ vars.VERCEL_TEAM_ID }}
+        run: terraform apply -input=false -no-color -auto-approve

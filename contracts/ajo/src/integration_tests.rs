@@ -1043,4 +1043,83 @@ let (cycle, max, _, completed, _) = client.get_state();
         f.client.payout();
         assert_eq!(f.client.check_invariants(), (0, 0, 0));
     }
+
+    // ─── emergency_pause auto-expiry (issue #597) ────────────────────────────
+
+    /// emergency_pause: a single guardian key's pause auto-expires after 24h
+    /// without multi-sig confirmation, so the circle resumes on its own.
+    #[test]
+    fn test_emergency_pause_auto_expires_after_24h() {
+        let f = setup_fixture(2);
+        for m in f.members.iter() {
+            f.client.join(m);
+        }
+
+        let guardian = Address::generate(&f.env);
+        f.client.set_guardian(&guardian);
+        f.client.emergency_pause(&guardian);
+        assert!(f.client.is_paused(), "circle should be paused immediately");
+
+        // Just before the TTL elapses the pause is still in force.
+        f.env.ledger().with_mut(|l| l.timestamp += crate::EMERGENCY_PAUSE_TTL_SECS - 1);
+        assert!(f.client.is_paused(), "pause should still be active before 24h");
+
+        // Once the TTL has elapsed the pause auto-expires.
+        f.env.ledger().with_mut(|l| l.timestamp += 1);
+        assert!(!f.client.is_paused(), "pause should auto-expire after 24h");
+
+        // Operations succeed again without an explicit unpause.
+        f.client.contribute(&f.members.get(0).unwrap(), &f.contribution);
+    }
+
+    /// emergency_pause: a multi-sig confirmation within 24h makes the pause
+    /// permanent until an explicit unpause, even after the TTL elapses.
+    #[test]
+    fn test_emergency_pause_confirmed_persists_past_24h() {
+        let f = setup_fixture(2);
+        for m in f.members.iter() {
+            f.client.join(m);
+        }
+
+        let guardian = Address::generate(&f.env);
+        f.client.set_guardian(&guardian);
+        f.client.emergency_pause(&guardian);
+
+        // Multi-sig confirmation within the 24h window.
+        f.env.ledger().with_mut(|l| l.timestamp += 3_600);
+        f.client.pause(&vec![&f.env, f.admin.clone()]);
+        assert!(f.client.is_paused());
+
+        // Well past the emergency TTL the pause must still be in force.
+        f.env.ledger().with_mut(|l| l.timestamp += crate::EMERGENCY_PAUSE_TTL_SECS * 2);
+        assert!(f.client.is_paused(), "confirmed pause should not auto-expire");
+
+        // Only an explicit unpause lifts it.
+        f.client.unpause();
+        assert!(!f.client.is_paused());
+        f.client.contribute(&f.members.get(0).unwrap(), &f.contribution);
+    }
+
+    /// emergency_pause: operations on a paused circle return CirclePaused.
+    #[test]
+    fn test_emergency_pause_blocks_operations() {
+        let f = setup_fixture(2);
+        for m in f.members.iter() {
+            f.client.join(m);
+        }
+        f.env.ledger().with_mut(|l| l.timestamp = f.interval + 1);
+
+        let guardian = Address::generate(&f.env);
+        f.client.set_guardian(&guardian);
+        f.client.emergency_pause(&guardian);
+
+        assert_eq!(
+            f.client.try_contribute(&f.members.get(0).unwrap(), &f.contribution),
+            Err(Ok(crate::Error::CirclePaused))
+        );
+        assert_eq!(f.client.try_payout(), Err(Ok(crate::Error::CirclePaused)));
+
+        let late = Address::generate(&f.env);
+        assert_eq!(f.client.try_join(&late), Err(Ok(crate::Error::CirclePaused)));
+    }
 }
