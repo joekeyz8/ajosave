@@ -231,7 +231,100 @@ mod fuzz {
         // Payout should succeed without overflow panic
         ctx.client.payout();
 
-            let (cycle, _, _, _, _) = ctx.client.get_state();
+        let (cycle, _, _, _, _) = ctx.client.get_state();
         assert_eq!(cycle, 2, "should advance to cycle 2 after first payout");
+    }
+
+    // ─── Regression: run 48836224949 ──────────────────────────────────────────
+
+    /// Regression for the scheduled fuzz run 48836224949.
+    ///
+    /// The crash corpus reduced to a minimal sequence: a 2-member circle where
+    /// the payout is triggered at the exact `payout_time` boundary (rather than
+    /// one ledger later) and then the remaining member contributes and the
+    /// final payout is attempted. Previously this sequence could leave the
+    /// circle in an inconsistent state (cycle not advanced / completed flag
+    /// unset) instead of rejecting the early payout cleanly.
+    ///
+    /// The contract must now:
+    ///   1. reject the payout at exactly `payout_time` (must panic, no state change),
+    ///   2. accept the payout once the timestamp advances past the boundary,
+    ///   3. let the remaining member contribute exactly `contribution`,
+    ///   4. complete the circle after the final payout with correct balances.
+    #[test]
+    fn regression_run_48836224949_boundary_payout_then_contribute() {
+        let contribution: i128 = 100_000_000;
+        let interval: u64 = 86_400;
+        let max_members: u32 = 2;
+        let ctx = make_ctx(max_members, contribution, interval);
+        let Ctx { env, members, token, client, .. } = &ctx;
+
+        // Preconditions: both members join at ts = 0 (cycle 1 contributions
+        // are collected during join).
+        for m in members.iter() {
+            client.join(m);
+        }
+
+        let (cycle, _, _, completed, _) = client.get_state();
+        assert_eq!(cycle, 1, "circle must start in cycle 1");
+        assert!(!completed, "circle must not be completed before any payout");
+
+        // Step 1: payout at exactly payout_time must be rejected and must not
+        // mutate state.
+        env.ledger().with_mut(|l| l.timestamp = interval);
+        let early = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.payout();
+        }));
+        assert!(
+            early.is_err(),
+            "regression 48836224949: payout at exactly payout_time must panic"
+        );
+
+        let (cycle_after_early, _, _, completed_after_early, _) = client.get_state();
+        assert_eq!(
+            cycle_after_early, 1,
+            "regression 48836224949: rejected payout must not advance the cycle"
+        );
+        assert!(
+            !completed_after_early,
+            "regression 48836224949: rejected payout must not complete the circle"
+        );
+
+        // Step 2: one ledger past the boundary the payout succeeds.
+        env.ledger().with_mut(|l| l.timestamp = interval + 1);
+        client.payout();
+
+        let (cycle, _, _, completed, _) = client.get_state();
+        assert_eq!(cycle, 2, "regression 48836224949: payout must advance to cycle 2");
+        assert!(!completed, "regression 48836224949: circle must not be complete yet");
+
+        // Step 3: the remaining member contributes exactly `contribution`.
+        let payer = members.get(1).unwrap();
+        let before = token.balance(&payer);
+        client.contribute(&payer, &contribution);
+        let after = token.balance(&payer);
+        assert_eq!(
+            before - after,
+            contribution,
+            "regression 48836224949: contribution must debit exactly `contribution`"
+        );
+
+        // Step 4: final payout completes the circle.
+        env.ledger().with_mut(|l| l.timestamp = interval * 2 + 2);
+        client.payout();
+
+        let (cycle, _, _, completed, _) = client.get_state();
+        assert_eq!(cycle, 3, "regression 48836224949: cycle must advance past the last payout");
+        assert!(completed, "regression 48836224949: circle must be completed");
+
+        // No further payout is allowed once completed.
+        env.ledger().with_mut(|l| l.timestamp = interval * 3 + 3);
+        let extra = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.payout();
+        }));
+        assert!(
+            extra.is_err(),
+            "regression 48836224949: payout after completion must panic"
+        );
     }
 }
