@@ -1,20 +1,20 @@
 "use client";
 
 /**
- * Onboarding Tour — Issue #210
+ * Onboarding Tour — Issue #210 / #572
  *
- * A 4-step tooltip-based overlay for first-time users covering:
- *   1. Link wallet
- *   2. Browse circles
- *   3. Join a circle
- *   4. Make first contribution
+ * A 3-step tooltip-based overlay for first-time users covering:
+ *   1. How circles work
+ *   2. How to contribute
+ *   3. How payouts work
  *
  * Behaviour:
  * - Shown only when localStorage flag "ajosave:onboarding_complete" is absent.
  * - Each step highlights the relevant UI element via a configurable selector.
- * - Users can skip at any step; completion persists the flag so it never re-shows.
+ * - Users can skip at any step; completion/skip persists the flag so it never re-shows.
  * - Fully keyboard-accessible (focus-trapped, Escape to skip).
  * - Respects prefers-reduced-motion (transitions disabled).
+ * - Emits start / step / complete / skip events via analytics.service.
  */
 
 import {
@@ -25,6 +25,7 @@ import {
   useState,
 } from "react";
 import styles from "./Onboarding.module.css";
+import { analytics } from "../services/analytics.service";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -33,6 +34,8 @@ const COMPLETE_KEY = "ajosave:onboarding_complete";
 // ─── Step definitions ─────────────────────────────────────────────────────────
 
 interface OnboardingStep {
+  /** Stable identifier used for analytics */
+  id: string;
   /** Heading shown in the tooltip card */
   title: string;
   /** Body text shown in the tooltip card */
@@ -48,36 +51,33 @@ interface OnboardingStep {
 
 const STEPS: OnboardingStep[] = [
   {
-    title: "1 of 4 — Link your wallet",
+    id: "how_circles_work",
+    title: "1 of 3 — How circles work",
     description:
-      "Connect your Stellar (Freighter) wallet so payouts land directly in your account.",
-    targetSelector: '[data-onboarding="wallet"]',
-    targetLabel: "Wallet section",
-  },
-  {
-    title: "2 of 4 — Browse circles",
-    description:
-      "Explore open savings circles and find one that fits your budget and schedule.",
+      "A circle is a group of people saving together. Everyone contributes the same amount each cycle, and members take turns receiving the full pot.",
     targetSelector: '[data-onboarding="browse-circles"]',
     targetLabel: "Browse circles link",
   },
   {
-    title: "3 of 4 — Join a circle",
+    id: "how_to_contribute",
+    title: "2 of 3 — How to contribute",
     description:
-      'Click "Join Circle" on any open circle to reserve your spot in the rotation.',
-    targetSelector: '[data-onboarding="join-circle"]',
-    targetLabel: "Join circle button",
-  },
-  {
-    title: "4 of 4 — Make your first contribution",
-    description:
-      "When your circle starts, contribute your share via Paystack to keep the cycle going.",
+      "When your circle starts, contribute your share via Paystack before each deadline to keep the cycle going.",
     targetSelector: '[data-onboarding="contribute"]',
     targetLabel: "Contribute button",
+  },
+  {
+    id: "how_payouts_work",
+    title: "3 of 3 — How payouts work",
+    description:
+      "Each cycle, one member receives the pooled payout directly in their Stellar (Freighter) wallet. Connect your wallet so payouts can reach you.",
+    targetSelector: '[data-onboarding="wallet"]',
+    targetLabel: "Wallet section",
   },
 ];
 
 const TOTAL = STEPS.length;
+=======
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -113,6 +113,23 @@ export function Onboarding({ onDone }: Props) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const reduceMotion = prefersReducedMotion();
+  const startedRef = useRef(false);
+
+  // ── Analytics: onboarding started ────────────────────────────────────────
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+    analytics.track("onboarding_started", { totalSteps: TOTAL });
+  }, []);
+
+  // ── Analytics: step viewed ───────────────────────────────────────────────
+  useEffect(() => {
+    analytics.track("onboarding_step_viewed", {
+      step: step + 1,
+      stepId: STEPS[step].id,
+      totalSteps: TOTAL,
+    });
+  }, [step]);
 
   // ── Measure target element position ──────────────────────────────────────
   const measureTarget = useCallback(() => {
@@ -179,11 +196,20 @@ export function Onboarding({ onDone }: Props) {
   }, []);
 
   const handleSkip = useCallback(() => {
+    persist();
+    analytics.track("onboarding_skipped", {
+      step: step + 1,
+      stepId: STEPS[step].id,
+      totalSteps: TOTAL,
+    });
     onDone?.();
-  }, [onDone]);
+  }, [persist, onDone, step]);
 
   const handleComplete = useCallback(() => {
     persist();
+    analytics.track("onboarding_completed", {
+      totalSteps: TOTAL,
+    });
     onDone?.();
   }, [persist, onDone]);
 
@@ -304,11 +330,17 @@ export function Onboarding({ onDone }: Props) {
  * Renders the Onboarding tour only on the user's first visit.
  * Checks localStorage for the completion flag before mounting the overlay.
  * Safe to render on any page — it's a no-op after the tour is complete.
+ *
+ * Pass `force` to re-open the tour (e.g. from Settings → "Replay onboarding").
  */
-export function OnboardingGate() {
+export function OnboardingGate({ force = false }: { force?: boolean }) {
   const [show, setShow] = useState(false);
 
   useEffect(() => {
+    if (force) {
+      setShow(true);
+      return;
+    }
     try {
       if (!localStorage.getItem(COMPLETE_KEY)) {
         setShow(true);
@@ -316,8 +348,17 @@ export function OnboardingGate() {
     } catch {
       /* Private browsing / storage unavailable */
     }
-  }, []);
+  }, [force]);
 
   if (!show) return null;
   return <Onboarding onDone={() => setShow(false)} />;
+}
+
+/** Clears the persisted completion flag so the tour can be shown again. */
+export function resetOnboarding(): void {
+  try {
+    localStorage.removeItem(COMPLETE_KEY);
+  } catch {
+    /* storage unavailable — gracefully ignore */
+  }
 }

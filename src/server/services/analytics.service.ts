@@ -215,6 +215,140 @@ export async function getDailyAnalytics(): Promise<DailyAnalyticsRow[]> {
   return rows;
 }
 
+export type OnboardingEventType = "start" | "step_view" | "complete" | "skip";
+
+export interface OnboardingEventInput {
+  userId: string;
+  eventType: OnboardingEventType;
+  step?: number | null;
+  totalSteps?: number | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+export interface OnboardingEventRow {
+  id: string;
+  user_id: string;
+  event_type: OnboardingEventType;
+  step: number | null;
+  total_steps: number | null;
+  metadata: Record<string, unknown> | null;
+  created_at: Date;
+}
+
+export interface OnboardingCompletionStats {
+  started: number;
+  completed: number;
+  skipped: number;
+  inProgress: number;
+  completionRate: number;
+  skipRate: number;
+  stepViews: Record<number, number>;
+}
+
+/**
+ * Persist a single onboarding funnel event (start, step_view, complete, skip).
+ * Failures are logged and swallowed so analytics never breaks the user journey.
+ */
+export async function trackOnboardingEvent(input: OnboardingEventInput): Promise<void> {
+  const { userId, eventType, step = null, totalSteps = null, metadata = null } = input;
+
+  if (!userId) {
+    logger.warn("trackOnboardingEvent called without userId", { eventType });
+    return;
+  }
+
+  try {
+    await query(
+      `INSERT INTO onboarding_events (user_id, event_type, step, total_steps, metadata)
+       VALUES ($1, $2, $3, $4, $5::jsonb)`,
+      [userId, eventType, step, totalSteps, metadata ? JSON.stringify(metadata) : null]
+    );
+  } catch (err) {
+    logger.error("Failed to track onboarding event", {
+      userId,
+      eventType,
+      step,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/**
+ * Fetch raw onboarding events, optionally filtered by user and/or event type.
+ */
+export async function getOnboardingEvents(filters?: {
+  userId?: string;
+  eventType?: OnboardingEventType;
+  limit?: number;
+}): Promise<OnboardingEventRow[]> {
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (filters?.userId) {
+    params.push(filters.userId);
+    conditions.push(`user_id = $${params.length}`);
+  }
+  if (filters?.eventType) {
+    params.push(filters.eventType);
+    conditions.push(`event_type = $${params.length}`);
+  }
+
+  const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+  const limit = Math.min(Math.max(filters?.limit ?? 500, 1), 5000);
+  params.push(limit);
+
+  const { rows } = await query<OnboardingEventRow>(
+    `SELECT id, user_id, event_type, step, total_steps, metadata, created_at
+     FROM onboarding_events
+     ${where}
+     ORDER BY created_at DESC
+     LIMIT $${params.length}`,
+    params
+  );
+
+  return rows;
+}
+
+/**
+ * Aggregate onboarding funnel metrics for reporting.
+ * Completion rate = completed / started (0 when nobody has started).
+ */
+export async function getOnboardingCompletionStats(): Promise<OnboardingCompletionStats> {
+  const { rows } = await query<{ event_type: OnboardingEventType; count: number }>(
+    `SELECT event_type, COUNT(DISTINCT user_id)::int AS count
+     FROM onboarding_events
+     GROUP BY event_type`
+  );
+
+  const counts: Record<string, number> = {};
+  for (const row of rows) counts[row.event_type] = row.count;
+
+  const started = counts["start"] ?? 0;
+  const completed = counts["complete"] ?? 0;
+  const skipped = counts["skip"] ?? 0;
+  const inProgress = Math.max(started - completed - skipped, 0);
+
+  const stepRes = await query<{ step: number; count: number }>(
+    `SELECT step, COUNT(DISTINCT user_id)::int AS count
+     FROM onboarding_events
+     WHERE event_type = 'step_view' AND step IS NOT NULL
+     GROUP BY step
+     ORDER BY step ASC`
+  );
+  const stepViews: Record<number, number> = {};
+  for (const row of stepRes.rows) stepViews[row.step] = row.count;
+
+  return {
+    started,
+    completed,
+    skipped,
+    inProgress,
+    completionRate: started > 0 ? Math.round((completed / started) * 10000) / 100 : 0,
+    skipRate: started > 0 ? Math.round((skipped / started) * 10000) / 100 : 0,
+    stepViews,
+  };
+}
+
 export interface SmsDeliveryStats {
   total: number;
   delivered: number;

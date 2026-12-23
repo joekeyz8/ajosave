@@ -23,6 +23,12 @@ interface PlatformStats {
   openDisputes: number;
 }
 
+interface FeeBumpStats {
+  totalFeeBumps: number;
+  totalAdditionalFee: string;
+  byReason: { reason: string; count: number; totalAdditionalFee: string }[];
+}
+
 interface AdminUser {
   id: string;
   displayName: string;
@@ -42,6 +48,7 @@ export function AdminDashboard() {
   const [tickets, setTickets] = useState<SupportTicketSlaRow[]>([]);
   const [userSearch, setUserSearch] = useState("");
   const [stats, setStats] = useState<PlatformStats | null>(null);
+  const [feeBumpStats, setFeeBumpStats] = useState<FeeBumpStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
@@ -82,6 +89,16 @@ export function AdminDashboard() {
     if (json.success) setStats(json.data);
   }, []);
 
+  const fetchFeeBumpStats = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/fee-bumps/stats");
+      const json = await res.json();
+      if (json.success) setFeeBumpStats(json.data);
+    } catch {
+      // Fee bump stats are non-critical; fail silently.
+    }
+  }, []);
+
   const fetchUsers = useCallback(async (search: string) => {
     const url = search ? `/api/admin/users?search=${encodeURIComponent(search)}` : "/api/admin/users";
     const res = await fetch(url);
@@ -92,7 +109,8 @@ export function AdminDashboard() {
 
   useEffect(() => {
     fetchStats();
-  }, [fetchStats]);
+    fetchFeeBumpStats();
+  }, [fetchStats, fetchFeeBumpStats]);
 
   // Polling for circles
   const { isConnected: circlesConnected, error: circlesError } = usePolling({
@@ -208,6 +226,58 @@ export function AdminDashboard() {
               <div style={{ fontSize: "var(--text-xs)", color: "var(--color-text-secondary)", marginTop: "var(--space-1)" }}>{label}</div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Fee Bump Statistics */}
+      {feeBumpStats && (
+        <div className="card" style={{ marginBottom: "var(--space-8)", padding: "var(--space-4)" }}>
+          <h2 style={{ fontSize: "var(--text-lg)", fontWeight: "var(--font-bold)", marginBottom: "var(--space-4)" }}>
+            Fee Bump Statistics
+          </h2>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "var(--space-4)", marginBottom: "var(--space-4)" }}>
+            <div style={{ textAlign: "center" }}>
+              <div style={{ fontSize: "var(--text-2xl)", fontWeight: "var(--font-bold)", color: "var(--color-brand-primary)" }}>
+                {feeBumpStats.totalFeeBumps}
+              </div>
+              <div style={{ fontSize: "var(--text-xs)", color: "var(--color-text-secondary)", marginTop: "var(--space-1)" }}>
+                Total Fee Bumps
+              </div>
+            </div>
+            <div style={{ textAlign: "center" }}>
+              <div style={{ fontSize: "var(--text-2xl)", fontWeight: "var(--font-bold)", color: "var(--color-brand-primary)" }}>
+                {parseFloat(feeBumpStats.totalAdditionalFee).toFixed(2)}
+              </div>
+              <div style={{ fontSize: "var(--text-xs)", color: "var(--color-text-secondary)", marginTop: "var(--space-1)" }}>
+                Additional Fee Absorbed (USDC)
+              </div>
+            </div>
+          </div>
+          <p style={{ fontSize: "var(--text-xs)", color: "var(--color-text-secondary)", marginBottom: "var(--space-3)" }}>
+            Fee bump costs are absorbed by the platform and never charged to circle members.
+          </p>
+          {feeBumpStats.byReason.length > 0 && (
+            <div className={styles.tableContainer}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>Reason</th>
+                    <th>Count</th>
+                    <th>Additional Fee (USDC)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {feeBumpStats.byReason.map((row) => (
+                    <tr key={row.reason}>
+                      <td>{row.reason}</td>
+                      <td>{row.count}</td>
+                      <td>{parseFloat(row.totalAdditionalFee).toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

@@ -7,6 +7,31 @@ import { format } from "date-fns";
 import type { ActivityStatement } from "@/server/services/activity-statement.service";
 import styles from "./page.module.css";
 
+type StatementEntry = ActivityStatement["entries"][number];
+
+const isFeeBumpEntry = (entry: StatementEntry): boolean =>
+  entry.type === "fee_bump" || entry.type === "fee-bump" || entry.type === "feeBump";
+
+const getEntryTypeLabel = (entry: StatementEntry): string => {
+  if (isFeeBumpEntry(entry)) return "Fee Bump";
+  if (entry.type === "contribution") return "Contribution";
+  if (entry.type === "payout") return "Payout";
+  return entry.type;
+};
+
+const getFeeBumpReason = (entry: StatementEntry): string | null => {
+  const candidate = entry as unknown as Record<string, unknown>;
+  const reason = candidate.reason ?? candidate.feeBumpReason ?? candidate.bumpReason;
+  return typeof reason === "string" && reason.trim().length > 0 ? reason : null;
+};
+
+const getFeeBumpAdditionalFee = (entry: StatementEntry): string | null => {
+  const candidate = entry as unknown as Record<string, unknown>;
+  const fee = candidate.additionalFeeUsdc ?? candidate.feeBumpAmountUsdc ?? candidate.feeBumpFeeUsdc;
+  if (fee === null || fee === undefined || fee === "") return null;
+  return String(fee);
+};
+
 export default function ActivityStatementsPage() {
   const { status } = useSession();
   const router = useRouter();
@@ -156,6 +181,12 @@ export default function ActivityStatementsPage() {
                 <span className={styles.summaryValue}>{statement.entries.length}</span>
               </div>
             </div>
+
+            {statement.entries.some(isFeeBumpEntry) && (
+              <p style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", marginTop: "var(--space-4)", marginBottom: 0 }}>
+                Fee bumps are network fees absorbed by the Ajosave platform. They are not charged to circle members and are excluded from the totals above.
+              </p>
+            )}
           </div>
 
           {/* Transactions Table */}
@@ -175,21 +206,45 @@ export default function ActivityStatementsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {statement.entries.map((entry, idx) => (
-                    <tr key={idx}>
-                      <td>{format(new Date(entry.occurredAt), "MMM dd, yyyy")}</td>
-                      <td>
-                        <span className={`${styles.badge} ${styles[`badge-${entry.type}`]}`}>
-                          {entry.type === "contribution" ? "Contribution" : "Payout"}
-                        </span>
-                      </td>
-                      <td>{entry.circleName}</td>
-                      <td>{entry.cycleNumber}</td>
-                      <td className={styles.amountCol}>
-                        {entry.amountUsdc ? `${entry.amountUsdc} USDC` : "—"}
-                      </td>
-                    </tr>
-                  ))}
+                  {statement.entries.map((entry, idx) => {
+                    const feeBump = isFeeBumpEntry(entry);
+                    const reason = feeBump ? getFeeBumpReason(entry) : null;
+                    const additionalFee = feeBump ? getFeeBumpAdditionalFee(entry) : null;
+
+                    return (
+                      <tr key={idx}>
+                        <td>{format(new Date(entry.occurredAt), "MMM dd, yyyy")}</td>
+                        <td>
+                          <span className={`${styles.badge} ${styles[`badge-${entry.type}`]}`}>
+                            {getEntryTypeLabel(entry)}
+                          </span>
+                          {feeBump && (
+                            <div style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", marginTop: "0.25rem" }}>
+                              {reason ? `Reason: ${reason}` : "Reason: Not specified"}
+                              <br />
+                              Platform-absorbed — not charged to members
+                            </div>
+                          )}
+                        </td>
+                        <td>{entry.circleName}</td>
+                        <td>{entry.cycleNumber}</td>
+                        <td className={styles.amountCol}>
+                          {feeBump ? (
+                            <>
+                              {additionalFee ? `+${additionalFee} USDC` : "—"}
+                              <div style={{ fontSize: "0.75rem", color: "var(--color-text-muted)" }}>
+                                Additional fee (platform-absorbed)
+                              </div>
+                            </>
+                          ) : entry.amountUsdc ? (
+                            `${entry.amountUsdc} USDC`
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}

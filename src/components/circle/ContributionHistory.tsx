@@ -1,24 +1,38 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatDate } from "@/lib/date-formatting";
 import { useLocale } from "next-intl";
 import styles from "./PayoutHistory.module.css";
 import type { ContributionRow } from "@/server/services/contribution.service";
 
+interface FeeBumpEvent {
+  id: string;
+  transactionHash: string;
+  reason: string;
+  feeBumpedStroops: string;
+  createdAt: string;
+}
+
 interface Props {
   circleId: string;
   initialData?: { data: ContributionRow[]; total: number };
+  feeBumpEvents?: FeeBumpEvent[];
 }
 
 const PAGE_SIZE = 20;
 
-export function ContributionHistory({ circleId, initialData }: Props) {
+export function ContributionHistory({ circleId, initialData, feeBumpEvents = [] }: Props) {
   const locale = useLocale();
   const [rows, setRows] = useState<ContributionRow[] | null>(initialData?.data ?? null);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState<number | null>(initialData?.total ?? null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(!initialData);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+=======
 
   // Track whether we've done the initial fetch when no initialData provided.
   const didInitialFetch = useRef(false);
@@ -82,7 +96,7 @@ export function ContributionHistory({ circleId, initialData }: Props) {
 
   if (error) return <p className={styles.error}>{error}</p>;
 
-  if (rows.length === 0) {
+  if (rows.length === 0 && feeBumpEvents.length === 0) {
     return (
       <div className={styles.empty}>
         <span className={styles.emptyIcon} aria-hidden>
@@ -123,6 +137,21 @@ export function ContributionHistory({ circleId, initialData }: Props) {
                 <td>{parseFloat(r.amountUsdc).toFixed(2)}</td>
                 <td>{formatDate(new Date(r.createdAt), locale)}</td>
                 <td>{r.status}</td>
+              </tr>
+            ))}
+            {feeBumpEvents.map((ev) => (
+              <tr key={`fee-bump-${ev.id}`}>
+                <td>—</td>
+                <td>Fee bump</td>
+                <td>
+                  {parseFloat(ev.feeBumpedStroops) / 1e7 > 0
+                    ? `+${(parseFloat(ev.feeBumpedStroops) / 1e7).toFixed(7)}`
+                    : "0.00"}
+                </td>
+                <td>{formatDate(new Date(ev.createdAt), locale)}</td>
+                <td>
+                  {ev.reason} — absorbed by platform (not charged to members)
+                </td>
               </tr>
             ))}
           </tbody>

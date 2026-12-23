@@ -398,7 +398,8 @@ export async function notifyCircleCancelled(
  */
 export async function notifyCirclePaused(
   memberUserIds: string[],
-  circleName: string
+  circleName: string,
+  reason?: string | null
 ): Promise<void> {
   const notifications = memberUserIds.map(async (userId) => {
     const userDetails = await getUserDetails(userId);
@@ -409,7 +410,7 @@ export async function notifyCirclePaused(
     // Try SMS first
     if (userDetails.smsNotificationsEnabled && userDetails.phone) {
       try {
-        await sendCirclePausedSms(userDetails.phone, circleName);
+        await sendCirclePausedSms(userDetails.phone, circleName, reason ?? undefined);
         sent = true;
       } catch (error) {
         logger.error(`Failed to send circle paused SMS to ${userId}:`, error);
@@ -419,7 +420,7 @@ export async function notifyCirclePaused(
     // Try email if enabled, has email
     if (userDetails.emailNotificationsEnabled && userDetails.email) {
       try {
-        await sendCirclePausedEmail(userDetails.email, userDetails.displayName, circleName, userId);
+        await sendCirclePausedEmail(userDetails.email, userDetails.displayName, circleName, userId, reason ?? undefined);
       } catch (error) {
         logger.error(`Failed to send circle paused email to ${userId}:`, error);
       }
@@ -434,7 +435,8 @@ export async function notifyCirclePaused(
  */
 export async function notifyCircleResumed(
   memberUserIds: string[],
-  circleName: string
+  circleName: string,
+  reason?: string | null
 ): Promise<void> {
   const notifications = memberUserIds.map(async (userId) => {
     const userDetails = await getUserDetails(userId);
@@ -445,7 +447,7 @@ export async function notifyCircleResumed(
     // Try SMS first
     if (userDetails.smsNotificationsEnabled && userDetails.phone) {
       try {
-        await sendCircleResumedSms(userDetails.phone, circleName);
+        await sendCircleResumedSms(userDetails.phone, circleName, reason ?? undefined);
         sent = true;
       } catch (error) {
         logger.error(`Failed to send circle resumed SMS to ${userId}:`, error);
@@ -455,7 +457,7 @@ export async function notifyCircleResumed(
     // Try email if enabled, has email
     if (userDetails.emailNotificationsEnabled && userDetails.email) {
       try {
-        await sendCircleResumedEmail(userDetails.email, userDetails.displayName, circleName, userId);
+        await sendCircleResumedEmail(userDetails.email, userDetails.displayName, circleName, userId, reason ?? undefined);
       } catch (error) {
         logger.error(`Failed to send circle resumed email to ${userId}:`, error);
       }

@@ -3,6 +3,7 @@ import logger from "@/lib/logger";
 import { randomUUID } from "crypto";
 import { sendSms } from "@/lib/sms";
 import { sendEmail } from "@/lib/email";
+import { createNotification } from "@/server/services/notification.service";
 
 export type SupportTicketCategory =
   | "payment_issue"
@@ -44,6 +45,8 @@ export interface SupportTicket {
   description: string;
   status: SupportTicketStatus;
   circleId?: string;
+  transactionId?: string;
+  screenshotUrl?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -54,7 +57,17 @@ export interface CreateSupportTicketInput {
   subject: string;
   description: string;
   circleId?: string;
+  transactionId?: string;
+  screenshotUrl?: string | null;
 }
+
+/** Human-readable labels for ticket statuses shown in the UI. */
+export const TICKET_STATUS_LABELS: Record<SupportTicketStatus, string> = {
+  open: "Open",
+  in_progress: "In review",
+  resolved: "Resolved",
+  closed: "Closed",
+};
 
 export const VALID_CATEGORIES: readonly SupportTicketCategory[] = [
   "payment_issue",
@@ -95,6 +108,8 @@ export async function createSupportTicket(input: CreateSupportTicketInput): Prom
     description: input.description.trim(),
     status: "open",
     circleId: input.circleId,
+    transactionId: input.transactionId,
+    screenshotUrl: input.screenshotUrl ?? null,
     createdAt: now,
     updatedAt: now,
   };
@@ -113,9 +128,9 @@ export async function createSupportTicket(input: CreateSupportTicketInput): Prom
 
     await query(
       `INSERT INTO support_tickets
-         (id, user_id, category, subject, description, status, circle_id, created_at, updated_at,
-          priority, assigned_to, sla_due_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+         (id, user_id, category, subject, description, status, circle_id, transaction_id,
+          screenshot_url, created_at, updated_at, priority, assigned_to, sla_due_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
       [
         id,
         input.userId,
@@ -124,6 +139,8 @@ export async function createSupportTicket(input: CreateSupportTicketInput): Prom
         ticket.description,
         "open",
         input.circleId ?? null,
+        input.transactionId ?? null,
+        ticket.screenshotUrl ?? null,
         now,
         now,
         priority,
@@ -144,7 +161,51 @@ export async function createSupportTicket(input: CreateSupportTicketInput): Prom
     inMemoryTickets.push(ticket);
   }
 
+  await sendTicketConfirmation(ticket);
+
   return ticket;
+}
+
+/**
+ * Send the user an email (and in-app notification) confirming their ticket was created.
+ * Failures are logged and swallowed so ticket creation never fails because of delivery.
+ */
+async function sendTicketConfirmation(ticket: SupportTicket): Promise<void> {
+  try {
+    const { rows } = await query<{ email: string | null; name: string | null }>(
+      "SELECT email, name FROM users WHERE id = $1",
+      [ticket.userId]
+    );
+    const user = rows[0];
+    const statusLabel = TICKET_STATUS_LABELS[ticket.status];
+    const subject = `Support ticket received: ${ticket.subject}`;
+    const message =
+      `Hi${user?.name ? ` ${user.name}` : ""}, we've received your support ticket ` +
+      `"${ticket.subject}" (reference ${ticket.id}). Current status: ${statusLabel}. ` +
+      `Our team will follow up within ${SLA_HOURS[ticket.priority ?? "P3"]} hours.`;
+
+    if (user?.email) {
+      await sendEmail({
+        to: user.email,
+        subject,
+        html: `<p>${escapeHtml(message)}</p>`,
+        text: message,
+      });
+    }
+
+    await createNotification({
+      userId: ticket.userId,
+      type: "support_ticket_created",
+      title: subject,
+      message,
+      metadata: { ticketId: ticket.id, status: ticket.status },
+    });
+  } catch (err) {
+    logger.error(
+      { err: err instanceof Error ? err.message : err, ticketId: ticket.id },
+      "failed to send support ticket confirmation"
+    );
+  }
 }
 
 /**
@@ -160,11 +221,13 @@ export async function getSupportTicketsByUser(userId: string): Promise<SupportTi
       description: string;
       status: string;
       circle_id: string | null;
+      transaction_id: string | null;
+      screenshot_url: string | null;
       created_at: Date;
       updated_at: Date;
     }>(
       `SELECT id, user_id, category, subject, description, status, circle_id,
-              created_at, updated_at
+              transaction_id, screenshot_url, created_at, updated_at
        FROM support_tickets
        WHERE user_id = $1
        ORDER BY created_at DESC`,
@@ -179,11 +242,15 @@ export async function getSupportTicketsByUser(userId: string): Promise<SupportTi
       description: r.description,
       status: r.status as SupportTicketStatus,
       circleId: r.circle_id ?? undefined,
+      transactionId: r.transaction_id ?? undefined,
+      screenshotUrl: r.screenshot_url ?? null,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     }));
   } catch {
-    return inMemoryTickets.filter((t) => t.userId === userId);
+    return inMemoryTickets
+      .filter((t) => t.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
 }
 
@@ -204,11 +271,13 @@ export async function getSupportTicketById(
       description: string;
       status: string;
       circle_id: string | null;
+      transaction_id: string | null;
+      screenshot_url: string | null;
       created_at: Date;
       updated_at: Date;
     }>(
       `SELECT id, user_id, category, subject, description, status, circle_id,
-              created_at, updated_at
+              transaction_id, screenshot_url, created_at, updated_at
        FROM support_tickets
        WHERE id = $1 AND user_id = $2`,
       [id, userId]
@@ -224,12 +293,44 @@ export async function getSupportTicketById(
       description: r.description,
       status: r.status as SupportTicketStatus,
       circleId: r.circle_id ?? undefined,
+      transactionId: r.transaction_id ?? undefined,
+      screenshotUrl: r.screenshot_url ?? null,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
   } catch {
     return inMemoryTickets.find((t) => t.id === id && t.userId === userId) ?? null;
   }
+}
+
+export interface UserTicketSummary {
+  id: string;
+  subject: string;
+  category: SupportTicketCategory;
+  status: SupportTicketStatus;
+  statusLabel: string;
+  circleId?: string;
+  transactionId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/**
+ * List a user's tickets with a display-ready status label, for the settings page.
+ */
+export async function listUserTicketsWithStatus(userId: string): Promise<UserTicketSummary[]> {
+  const tickets = await getSupportTicketsByUser(userId);
+  return tickets.map((t) => ({
+    id: t.id,
+    subject: t.subject,
+    category: t.category,
+    status: t.status,
+    statusLabel: TICKET_STATUS_LABELS[t.status] ?? t.status,
+    circleId: t.circleId,
+    transactionId: t.transactionId,
+    createdAt: t.createdAt,
+    updatedAt: t.updatedAt,
+  }));
 }
 
 // ─── SLA tracking ────────────────────────────────────────────────────────────

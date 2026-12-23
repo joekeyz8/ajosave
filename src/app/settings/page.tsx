@@ -1,11 +1,34 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { DeleteAccountButton } from "@/components/ui/DeleteAccountButton";
 import { Input } from "@/components/ui/Input";
 import { useToast } from "@/components/ui/Toast";
 import styles from "./page.module.css";
+
+interface SupportTicket {
+  id: string;
+  category: string;
+  subject: string;
+  status: "open" | "in_review" | "resolved";
+  createdAt: string;
+  circleId?: string | null;
+  transactionId?: string | null;
+}
+
+const TICKET_STATUS_LABELS: Record<SupportTicket["status"], string> = {
+  open: "Open",
+  in_review: "In Review",
+  resolved: "Resolved",
+};
+
+const TICKET_STATUS_COLORS: Record<SupportTicket["status"], string> = {
+  open: "#ed8936",
+  in_review: "#4299e1",
+  resolved: "#48bb78",
+};
 
 interface SessionInfo {
   id: string;
@@ -27,8 +50,13 @@ interface ReminderPreferences {
 
 export default function SettingsPage() {
   const { data: session } = useSession();
+  const router = useRouter();
   const { toast } = useToast();
   const [smsEnabled, setSmsEnabled] = useState(false);
+  const [replayingOnboarding, setReplayingOnboarding] = useState(false);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [ticketsLoading, setTicketsLoading] = useState(true);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
   const [reminderPreferences, setReminderPreferences] = useState<ReminderPreferences | null>(null);
   const [preferencesLoading, setPreferencesLoading] = useState(true);
   const [preferencesError, setPreferencesError] = useState<string | null>(null);
@@ -44,8 +72,45 @@ export default function SettingsPage() {
     if (session) {
       fetchSessions();
       fetchPreferences();
+      fetchTickets();
     }
   }, [session]);
+
+  const fetchTickets = async () => {
+    setTicketsLoading(true);
+    setTicketsError(null);
+    try {
+      const res = await fetch("/api/v1/support/tickets");
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error ?? "Failed to load support tickets");
+      }
+      setTickets(json.data?.tickets ?? json.data ?? []);
+    } catch (error) {
+      setTicketsError(error instanceof Error ? error.message : "Failed to load support tickets");
+    } finally {
+      setTicketsLoading(false);
+    }
+  };
+
+  const handleReplayOnboarding = async () => {
+    setReplayingOnboarding(true);
+    try {
+      const res = await fetch("/api/v1/onboarding/status", {
+        method: "DELETE",
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error ?? "Failed to reset onboarding");
+      }
+      toast("Onboarding reset — redirecting to the dashboard", "success");
+      router.push("/dashboard");
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Failed to reset onboarding", "error");
+    } finally {
+      setReplayingOnboarding(false);
+    }
+  };
 
   const fetchPreferences = async () => {
     setPreferencesLoading(true);
@@ -379,6 +444,72 @@ export default function SettingsPage() {
                 </div>
               )}
             </>
+          )}
+        </section>
+
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>Onboarding</h2>
+          <p className={styles.settingDesc}>
+            Replay the guided tour covering how circles work, how to contribute, and how payouts work.
+          </p>
+          <div style={{ marginTop: "var(--space-4)" }}>
+            <Button
+              variant="secondary"
+              onClick={handleReplayOnboarding}
+              loading={replayingOnboarding}
+              disabled={replayingOnboarding}
+            >
+              Replay Onboarding
+            </Button>
+          </div>
+        </section>
+
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>Support Tickets</h2>
+          <p className={styles.settingDesc}>
+            Track the status of support requests you&apos;ve submitted.
+          </p>
+
+          {ticketsLoading ? (
+            <p role="status" aria-live="polite">Loading support tickets...</p>
+          ) : ticketsError ? (
+            <div role="alert" className={`${styles.message} ${styles.error}`}>
+              {ticketsError}
+            </div>
+          ) : tickets.length === 0 ? (
+            <div style={{ padding: "2rem", textAlign: "center", color: "#718096" }}>
+              No support tickets found.
+            </div>
+          ) : (
+            <div style={{ marginTop: "1.5rem" }}>
+              {tickets.map((ticket) => (
+                <div key={ticket.id} className={styles.settingItem}>
+                  <div className={styles.settingInfo}>
+                    <h3 className={styles.settingName}>
+                      {ticket.subject}
+                      <span
+                        style={{
+                          marginLeft: "0.5rem",
+                          fontSize: "0.75rem",
+                          padding: "0.25rem 0.5rem",
+                          background: TICKET_STATUS_COLORS[ticket.status] ?? "#718096",
+                          color: "white",
+                          borderRadius: "4px",
+                          fontWeight: "600",
+                        }}
+                      >
+                        {TICKET_STATUS_LABELS[ticket.status] ?? ticket.status}
+                      </span>
+                    </h3>
+                    <p className={styles.settingDesc}>
+                      {ticket.category} • Submitted {formatDate(ticket.createdAt)}
+                      {ticket.circleId ? ` • Circle: ${ticket.circleId}` : ""}
+                      {ticket.transactionId ? ` • Transaction: ${ticket.transactionId}` : ""}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
         </section>
 
