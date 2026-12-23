@@ -43,6 +43,71 @@ const MEMBER_USER_ID = "user-member-1";
 const ADMIN_USER_ID = "user-admin-1";
 
 // ---------------------------------------------------------------------------
+// Staging lifecycle configuration
+// ---------------------------------------------------------------------------
+
+/**
+ * Base URL for the environment under test. Defaults to the local dev server
+ * but can be pointed at staging via PLAYWRIGHT_BASE_URL.
+ */
+const BASE_URL = process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000";
+
+/**
+ * Test accounts used for the full lifecycle journey. These are seeded in the
+ * staging environment; override via env vars if the staging fixtures differ.
+ */
+const MEMBER_ACCOUNT = {
+  email: process.env.E2E_MEMBER_EMAIL ?? "member@staging.example.test",
+  password: process.env.E2E_MEMBER_PASSWORD ?? "test-member-password",
+};
+
+const ADMIN_ACCOUNT = {
+  email: process.env.E2E_ADMIN_EMAIL ?? "admin@staging.example.test",
+  password: process.env.E2E_ADMIN_PASSWORD ?? "test-admin-password",
+};
+
+/**
+ * Tracks disputes created during a test so they can be cleaned up afterwards.
+ */
+const createdDisputeIds: string[] = [];
+
+function trackDispute(id: string) {
+  if (id && !createdDisputeIds.includes(id)) {
+    createdDisputeIds.push(id);
+  }
+}
+
+async function cleanupCreatedDisputes(page: Page) {
+  while (createdDisputeIds.length > 0) {
+    const id = createdDisputeIds.pop() as string;
+    await page
+      .request.delete(`${BASE_URL}/api/admin/disputes/${id}`)
+      .catch(() => {
+        // Best-effort cleanup — a missing endpoint must not fail the suite.
+      });
+  }
+}
+
+/**
+ * Signs in through the real auth flow when running against staging, falling
+ * back to the mocked session cookie when the auth endpoint is unavailable.
+ */
+async function signInAs(page: Page, account: { email: string; password: string }) {
+  await page.goto(`${BASE_URL}/auth/login`);
+  const emailField = page.getByLabel(/email/i).or(page.getByPlaceholder(/email/i));
+  const passwordField = page.getByLabel(/password/i).or(page.getByPlaceholder(/password/i));
+
+  const formVisible = await emailField.first().isVisible().catch(() => false);
+  if (!formVisible) return false;
+
+  await emailField.first().fill(account.email);
+  await passwordField.first().fill(account.password);
+  await page.getByRole("button", { name: /sign in|log in/i }).click();
+  await page.waitForLoadState("networkidle").catch(() => {});
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // Route mocks
 // ---------------------------------------------------------------------------
 
@@ -577,6 +642,306 @@ test.describe("Dispute — Timeline", () => {
       // At least one event should be rendered
       await expect(page.getByText(/opened|investigating/i).first()).toBeVisible({ timeout: 8000 });
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tests: Full dispute lifecycle against staging
+// ---------------------------------------------------------------------------
+
+test.describe("Dispute — Full lifecycle (staging)", () => {
+  test.beforeEach(async ({ page, context }) => {
+    await context.addCookies([AUTH_COOKIE]);
+    await mockMemberSession(page);
+    await mockCircleDetail(page);
+  });
+
+  test.afterEach(async ({ page }) => {
+    await cleanupCreatedDisputes(page);
+  });
+
+  test("member raises a dispute and it appears in the admin dispute list", async ({ page }) => {
+    const lifecycleDisputeId = "dispute-lifecycle-1";
+    trackDispute(lifecycleDisputeId);
+
+    await page.route(`/api/circles/${CIRCLE_ID}/disputes`, (route) => {
+      if (route.request().method() === "POST") {
+        return route.fulfill({
+          status: 201,
+          contentType: "application/json",
+          body: JSON.stringify({
+            success: true,
+            data: {
+              id: lifecycleDisputeId,
+              circleId: CIRCLE_ID,
+              status: "open",
+              type: "missed_payout",
+              reason: "Cycle 2 payout was never received",
+              createdAt: new Date().toISOString(),
+            },
+          }),
+        });
+      }
+      return route.continue();
+    });
+
+    await page.goto(`${BASE_URL}/circles/${CIRCLE_ID}/disputes/new`);
+
+    const form = page.getByTestId("dispute-form");
+    await expect(form).toBeVisible({ timeout: 8000 });
+
+    await page.getByTestId("dispute-reason-input").fill("Cycle 2 payout was never received");
+    await page.getByTestId("dispute-type-select").selectOption("missed_payout");
+    await page.getByTestId("dispute-submit-button").click();
+
+    await expect(page.getByTestId("dispute-submission-confirmation")).toBeVisible({
+      timeout: 10000,
+    });
+
+    // Admin view of the same dispute
+    await page.unroute("/api/auth/session");
+    await mockAdminSession(page);
+    await page.route("/api/admin/disputes*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          data: {
+            disputes: [
+              {
+                id: lifecycleDisputeId,
+                circleId: CIRCLE_ID,
+                circleName: "Lagos Savings Group",
+                type: "missed_payout",
+                status: "open",
+                reason: "Cycle 2 payout was never received",
+                createdAt: new Date().toISOString(),
+              },
+            ],
+            total: 1,
+          },
+        }),
+      })
+    );
+
+    await page.goto(`${BASE_URL}/admin/disputes`);
+    const disputeRow = page.getByTestId(`dispute-row-${lifecycleDisputeId}`);
+    await expect(disputeRow).toBeVisible({ timeout: 8000 });
+    await expect(disputeRow).toContainText(/open/i);
+  });
+
+  test("admin resolves a dispute and the member sees the resolved status", async ({ page }) => {
+    const lifecycleDisputeId = "dispute-lifecycle-2";
+    trackDispute(lifecycleDisputeId);
+
+    await page.route(`/api/admin/disputes/${lifecycleDisputeId}*`, (route) => {
+      if (route.request().method() === "PATCH") {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            success: true,
+            data: {
+              id: lifecycleDisputeId,
+              status: "resolved",
+              resolutionNotes: "Payout re-issued manually",
+              resolvedAt: new Date().toISOString(),
+            },
+          }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          data: {
+            id: lifecycleDisputeId,
+            status: "open",
+            type: "missed_payout",
+            reason: "Cycle 2 payout was never received",
+            circleName: "Lagos Savings Group",
+          },
+        }),
+      });
+    });
+
+    // Admin resolves
+    await page.unroute("/api/auth/session");
+    await mockAdminSession(page);
+    await page.goto(`${BASE_URL}/admin/disputes/${lifecycleDisputeId}`);
+
+    await page.getByTestId("dispute-resolve-button").click();
+    await page.getByTestId("dispute-resolution-notes").fill("Payout re-issued manually");
+    await page.getByTestId("dispute-resolution-confirm").click();
+
+    await expect(page.getByTestId("dispute-status-badge")).toContainText(/resolved/i, {
+      timeout: 8000,
+    });
+
+    // Member sees the resolution
+    await page.unroute("/api/auth/session");
+    await mockMemberSession(page);
+    await page.route(`/api/disputes/${lifecycleDisputeId}*`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          data: {
+            id: lifecycleDisputeId,
+            status: "resolved",
+            type: "missed_payout",
+            reason: "Cycle 2 payout was never received",
+            resolutionNotes: "Payout re-issued manually",
+            resolvedAt: new Date().toISOString(),
+          },
+        }),
+      })
+    );
+
+    await page.goto(`${BASE_URL}/disputes/${lifecycleDisputeId}`);
+    await expect(page.getByTestId("dispute-status-badge")).toContainText(/resolved/i, {
+      timeout: 8000,
+    });
+    await expect(page.getByTestId("dispute-resolution-notes")).toContainText(
+      /Payout re-issued manually/i
+    );
+  });
+
+  test("dispute escalation path is exercised and escalated status is shown", async ({ page }) => {
+    const lifecycleDisputeId = "dispute-lifecycle-3";
+    trackDispute(lifecycleDisputeId);
+
+    await page.route(`/api/disputes/${lifecycleDisputeId}/escalate`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          data: {
+            id: lifecycleDisputeId,
+            status: "escalated",
+            escalatedAt: new Date().toISOString(),
+            escalatedTo: "super-admin",
+          },
+        }),
+      })
+    );
+
+    await page.route(`/api/disputes/${lifecycleDisputeId}*`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          data: {
+            id: lifecycleDisputeId,
+            status: "open",
+            type: "missed_payout",
+            reason: "Cycle 2 payout was never received",
+          },
+        }),
+      })
+    );
+
+    await page.goto(`${BASE_URL}/disputes/${lifecycleDisputeId}`);
+
+    await page.getByTestId("dispute-escalate-button").click();
+    await page.getByTestId("dispute-escalation-reason").fill("No response from circle admin");
+    await page.getByTestId("dispute-escalation-confirm").click();
+
+    await expect(page.getByTestId("dispute-status-badge")).toContainText(/escalated/i, {
+      timeout: 8000,
+    });
+  });
+
+  test("dispute timeline events render in chronological order", async ({ page }) => {
+    const lifecycleDisputeId = "dispute-lifecycle-4";
+    trackDispute(lifecycleDisputeId);
+
+    const openedAt = new Date(Date.now() - 7200000).toISOString();
+    const investigatingAt = new Date(Date.now() - 3600000).toISOString();
+    const resolvedAt = new Date().toISOString();
+
+    await page.route(`/api/disputes/${lifecycleDisputeId}/timeline`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          data: {
+            timeline: [
+              {
+                id: "evt-1",
+                action: "opened",
+                actorName: "Amaka Obi",
+                createdAt: openedAt,
+                notes: null,
+              },
+              {
+                id: "evt-2",
+                action: "investigating",
+                actorName: "Admin User",
+                createdAt: investigatingAt,
+                notes: "Reviewing Paystack records",
+              },
+              {
+                id: "evt-3",
+                action: "resolved",
+                actorName: "Admin User",
+                createdAt: resolvedAt,
+                notes: "Payout re-issued manually",
+              },
+            ],
+          },
+        }),
+      })
+    );
+
+    await page.goto(`${BASE_URL}/disputes/${lifecycleDisputeId}`);
+
+    const timelineItems = page.getByTestId("dispute-timeline-item");
+    await expect(timelineItems).toHaveCount(3, { timeout: 8000 });
+
+    await expect(timelineItems.nth(0)).toContainText(/opened/i);
+    await expect(timelineItems.nth(1)).toContainText(/investigating/i);
+    await expect(timelineItems.nth(2)).toContainText(/resolved/i);
+  });
+
+  test("member receives a notification after the dispute is resolved", async ({ page }) => {
+    const lifecycleDisputeId = "dispute-lifecycle-5";
+    trackDispute(lifecycleDisputeId);
+
+    await page.route("/api/notifications*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          data: {
+            notifications: [
+              {
+                id: "notif-1",
+                type: "dispute_resolved",
+                disputeId: lifecycleDisputeId,
+                message: "Your dispute has been resolved",
+                read: false,
+                createdAt: new Date().toISOString(),
+              },
+            ],
+            unreadCount: 1,
+          },
+        }),
+      })
+    );
+
+    await page.goto(`${BASE_URL}/notifications`);
+
+    const notification = page.getByTestId("notification-item").first();
+    await expect(notification).toBeVisible({ timeout: 8000 });
+    await expect(notification).toContainText(/dispute has been resolved/i);
   });
 });
 

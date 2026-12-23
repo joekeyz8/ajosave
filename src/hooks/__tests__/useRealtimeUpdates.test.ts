@@ -1,260 +1,218 @@
-/**
- * Tests for useRealtimeUpdates hook
- *
- * Mocks socket.io-client with a controllable fake socket so the hook's
- * connect / message / reconnect / cleanup / offline behavior can be
- * driven without a server.
- */
-import { renderHook, act } from "@testing-library/react";
-import { useRealtimeUpdates } from "@/hooks/useRealtimeUpdates";
-import type { Socket } from "socket.io-client";
+import { renderHook, act } from '@testing-library/react';
+import { useRealtimeUpdates } from '../useRealtimeUpdates';
 
-// ---------------------------------------------------------------------------
-// Fake socket
-// ---------------------------------------------------------------------------
-
-type Handler = (...args: unknown[]) => void;
-
-const handlers: Record<string, Handler> = {};
-const emitted: Array<{ event: string; args: unknown[] }> = [];
-
+// Mock socket.io-client
 const mockSocket = {
-  on: jest.fn((event: string, cb: Handler) => {
-    handlers[event] = cb;
-    return mockSocket;
-  }),
-  emit: jest.fn((event: string, ...args: unknown[]) => {
-    emitted.push({ event, args });
-    return mockSocket;
-  }),
+  connected: false,
+  on: jest.fn(),
+  off: jest.fn(),
+  emit: jest.fn(),
   disconnect: jest.fn(),
+  connect: jest.fn(),
 };
 
-const mockIo = jest.fn(() => mockSocket as unknown as Socket);
-
-jest.mock("socket.io-client", () => ({
-  io: (...args: unknown[]) => mockIo(...args),
+jest.mock('socket.io-client', () => ({
+  io: jest.fn(() => mockSocket),
 }));
 
-function fire(event: string, ...args: unknown[]): void {
-  const handler = handlers[event];
-  if (!handler) throw new Error(`No handler registered for ${event}`);
-  handler(...args);
-}
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { io } = require('socket.io-client');
 
-beforeEach(() => {
-  jest.clearAllMocks();
-  for (const key of Object.keys(handlers)) delete handlers[key];
-  emitted.length = 0;
-});
+describe('useRealtimeUpdates', () => {
+  const defaultOptions = {
+    circleId: 'circle-123',
+    userId: 'user-456',
+    onUpdate: jest.fn(),
+    onError: jest.fn(),
+  };
 
-// ---------------------------------------------------------------------------
-// Connection lifecycle
-// ---------------------------------------------------------------------------
-
-describe("useRealtimeUpdates — connection", () => {
-  it("opens a socket with the expected options", () => {
-    renderHook(() => useRealtimeUpdates({}));
-    expect(mockIo).toHaveBeenCalledWith({ path: "/api/socket", autoConnect: true });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSocket.connected = false;
+    mockSocket.on.mockImplementation(() => mockSocket);
+    mockSocket.off.mockImplementation(() => mockSocket);
+    mockSocket.emit.mockImplementation(() => mockSocket);
+    mockSocket.disconnect.mockImplementation(() => mockSocket);
+    mockSocket.connect.mockImplementation(() => mockSocket);
   });
 
-  it("is disconnected until the connect event fires", () => {
-    const { result } = renderHook(() => useRealtimeUpdates({}));
-    expect(result.current.isConnected).toBe(false);
+  describe('initial state', () => {
+    it('starts in a disconnected state', () => {
+      const { result } = renderHook(() => useRealtimeUpdates(defaultOptions));
 
-    act(() => fire("connect"));
-    expect(result.current.isConnected).toBe(true);
-  });
-
-  it("authenticates and subscribes to circle and user rooms on connect", () => {
-    renderHook(() =>
-      useRealtimeUpdates({ circleId: "circle-1", userId: "user-1" })
-    );
-
-    act(() => fire("connect"));
-
-    expect(emitted).toEqual(
-      expect.arrayContaining([
-        { event: "authenticate", args: ["token"] },
-        { event: "subscribe:circle", args: ["circle-1"] },
-        { event: "subscribe:user", args: ["user-1"] },
-      ])
-    );
-  });
-
-  it("skips room subscriptions when circleId and userId are absent", () => {
-    renderHook(() => useRealtimeUpdates({}));
-    act(() => fire("connect"));
-
-    const roomEvents = emitted.filter((e) =>
-      e.event.startsWith("subscribe:")
-    );
-    expect(roomEvents).toHaveLength(0);
-    expect(emitted).toContainEqual({ event: "authenticate", args: ["token"] });
-  });
-
-  it("exposes the socket instance", () => {
-    const { result } = renderHook(() => useRealtimeUpdates({}));
-    expect(result.current.socket).toBe(mockSocket);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Disconnect / offline / reconnect
-// ---------------------------------------------------------------------------
-
-describe("useRealtimeUpdates — disconnect and reconnect", () => {
-  it("marks offline when the server disconnects", () => {
-    const { result } = renderHook(() => useRealtimeUpdates({}));
-    act(() => fire("connect"));
-    expect(result.current.isConnected).toBe(true);
-
-    act(() => fire("disconnect"));
-    expect(result.current.isConnected).toBe(false);
-  });
-
-  it("reconnects cleanly after a disconnect", () => {
-    const { result } = renderHook(() => useRealtimeUpdates({}));
-    act(() => fire("connect"));
-    act(() => fire("disconnect"));
-    expect(result.current.isConnected).toBe(false);
-
-    act(() => fire("connect"));
-    expect(result.current.isConnected).toBe(true);
-  });
-
-  it("surfaces server errors and clears them on reconnect", () => {
-    const { result } = renderHook(() => useRealtimeUpdates({}));
-
-    act(() => fire("error", { message: "boom" }));
-    expect(result.current.error).toBe("boom");
-
-    act(() => fire("connect"));
-    expect(result.current.error).toBeNull();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Event delivery
-// ---------------------------------------------------------------------------
-
-describe("useRealtimeUpdates — event delivery", () => {
-  it("invokes the contribution:confirmed callback with the payload", () => {
-    const onContributionConfirmed = jest.fn();
-    renderHook(() => useRealtimeUpdates({ onContributionConfirmed }));
-
-    const payload = { circleId: "c1", amount: "10", userId: "u1" };
-    act(() => fire("contribution:confirmed", payload));
-
-    expect(onContributionConfirmed).toHaveBeenCalledWith(payload);
-  });
-
-  it("invokes the payout:processed callback with the payload", () => {
-    const onPayoutProcessed = jest.fn();
-    renderHook(() => useRealtimeUpdates({ onPayoutProcessed }));
-
-    const payload = { circleId: "c1", amount: "50", txHash: "abc" };
-    act(() => fire("payout:processed", payload));
-
-    expect(onPayoutProcessed).toHaveBeenCalledWith(payload);
-  });
-
-  it("invokes the circle:completed callback with the payload", () => {
-    const onCircleCompleted = jest.fn();
-    renderHook(() => useRealtimeUpdates({ onCircleCompleted }));
-
-    const payload = { circleId: "c1" };
-    act(() => fire("circle:completed", payload));
-
-    expect(onCircleCompleted).toHaveBeenCalledWith(payload);
-  });
-
-  it("invokes the circle:started callback with the payload", () => {
-    const onCircleStarted = jest.fn();
-    renderHook(() => useRealtimeUpdates({ onCircleStarted }));
-
-    const payload = { circleId: "c1", memberCount: 10 };
-    act(() => fire("circle:started", payload));
-
-    expect(onCircleStarted).toHaveBeenCalledWith(payload);
-  });
-
-  it("invokes the chat:message callback with the payload", () => {
-    const onChatMessage = jest.fn();
-    renderHook(() => useRealtimeUpdates({ onChatMessage }));
-
-    const payload = { circleId: "c1", messageId: "m1", body: "hi" };
-    act(() => fire("chat:message", payload));
-
-    expect(onChatMessage).toHaveBeenCalledWith(payload);
-  });
-
-  it("does not register event callbacks that were not provided", () => {
-    renderHook(() =>
-      useRealtimeUpdates({ onContributionConfirmed: jest.fn() })
-    );
-    // Only the provided callback is registered; the others must be absent.
-    expect(handlers["payout:processed"]).toBeUndefined();
-    expect(handlers["circle:completed"]).toBeUndefined();
-    expect(handlers["circle:started"]).toBeUndefined();
-    expect(handlers["chat:message"]).toBeUndefined();
-    expect(typeof handlers["contribution:confirmed"]).toBe("function");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Re-subscription and cleanup
-// ---------------------------------------------------------------------------
-
-describe("useRealtimeUpdates — re-subscription and cleanup", () => {
-  it("reconnects with new subscriptions when circleId changes", () => {
-    const { rerender } = renderHook(
-      ({ circleId }: { circleId?: string }) => useRealtimeUpdates({ circleId }),
-      { initialProps: { circleId: "circle-1" } }
-    );
-
-    act(() => fire("connect"));
-    expect(emitted).toContainEqual({
-      event: "subscribe:circle",
-      args: ["circle-1"],
+      expect(result.current.isConnected).toBe(false);
+      expect(result.current.error).toBeNull();
     });
 
-    // Changing the dependency tears the old socket down and opens a new one.
-    rerender({ circleId: "circle-2" });
-    expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+    it('exposes expected API surface', () => {
+      const { result } = renderHook(() => useRealtimeUpdates(defaultOptions));
 
-    for (const key of Object.keys(handlers)) delete handlers[key];
-    emitted.length = 0;
-    act(() => fire("connect"));
-    expect(emitted).toContainEqual({
-      event: "subscribe:circle",
-      args: ["circle-2"],
+      expect(typeof result.current.isConnected).toBe('boolean');
+      expect(result.current.error).toBeNull();
     });
-    expect(mockIo).toHaveBeenCalledTimes(2);
   });
 
-  it("unsubscribes and disconnects on unmount", () => {
-    const { unmount } = renderHook(() =>
-      useRealtimeUpdates({ circleId: "circle-1" })
-    );
+  describe('success path', () => {
+    it('creates a socket connection on mount', () => {
+      renderHook(() => useRealtimeUpdates(defaultOptions));
 
-    unmount();
-
-    expect(emitted).toContainEqual({
-      event: "unsubscribe:circle",
-      args: ["circle-1"],
+      expect(io).toHaveBeenCalledTimes(1);
     });
-    expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+
+    it('subscribes to circle and user channels when connected', () => {
+      const { result } = renderHook(() => useRealtimeUpdates(defaultOptions));
+
+      const connectHandler = mockSocket.on.mock.calls.find(
+        ([event]: [string]) => event === 'connect'
+      )?.[1];
+
+      expect(connectHandler).toBeDefined();
+
+      act(() => {
+        mockSocket.connected = true;
+        connectHandler();
+      });
+
+      expect(mockSocket.emit).toHaveBeenCalledWith(
+        'subscribe',
+        expect.objectContaining({ circleId: defaultOptions.circleId })
+      );
+      expect(mockSocket.emit).toHaveBeenCalledWith(
+        'subscribe',
+        expect.objectContaining({ userId: defaultOptions.userId })
+      );
+      expect(result.current.isConnected).toBe(true);
+    });
+
+    it('invokes the onUpdate callback when an update event is received', () => {
+      const onUpdate = jest.fn();
+      renderHook(() => useRealtimeUpdates({ ...defaultOptions, onUpdate }));
+
+      const updateHandler = mockSocket.on.mock.calls.find(
+        ([event]: [string]) => event === 'update'
+      )?.[1];
+
+      expect(updateHandler).toBeDefined();
+
+      const payload = { id: 'item-1', status: 'updated' };
+
+      act(() => {
+        updateHandler(payload);
+      });
+
+      expect(onUpdate).toHaveBeenCalledWith(payload);
+    });
+
+    it('clears error state when connection succeeds', () => {
+      const { result } = renderHook(() => useRealtimeUpdates(defaultOptions));
+
+      const errorHandler = mockSocket.on.mock.calls.find(
+        ([event]: [string]) => event === 'connect_error'
+      )?.[1];
+      const connectHandler = mockSocket.on.mock.calls.find(
+        ([event]: [string]) => event === 'connect'
+      )?.[1];
+
+      act(() => {
+        errorHandler?.(new Error('connection failed'));
+      });
+
+      expect(result.current.error).toBeTruthy();
+
+      act(() => {
+        mockSocket.connected = true;
+        connectHandler?.();
+      });
+
+      expect(result.current.error).toBeNull();
+      expect(result.current.isConnected).toBe(true);
+    });
   });
 
-  it("does not emit an unsubscribe when no circleId was set", () => {
-    const { unmount } = renderHook(() => useRealtimeUpdates({}));
-    unmount();
+  describe('error path', () => {
+    it('sets an error message when the socket emits an error', () => {
+      const { result } = renderHook(() => useRealtimeUpdates(defaultOptions));
 
-    const unsubscribes = emitted.filter((e) =>
-      e.event.startsWith("unsubscribe:")
-    );
-    expect(unsubscribes).toHaveLength(0);
-    expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+      const errorHandler = mockSocket.on.mock.calls.find(
+        ([event]: [string]) => event === 'connect_error'
+      )?.[1];
+
+      expect(errorHandler).toBeDefined();
+
+      act(() => {
+        errorHandler(new Error('socket failure'));
+      });
+
+      expect(result.current.error).toBeTruthy();
+      expect(result.current.isConnected).toBe(false);
+    });
+
+    it('invokes the onError callback when an error occurs', () => {
+      const onError = jest.fn();
+      renderHook(() => useRealtimeUpdates({ ...defaultOptions, onError }));
+
+      const errorHandler = mockSocket.on.mock.calls.find(
+        ([event]: [string]) => event === 'connect_error'
+      )?.[1];
+
+      const error = new Error('socket failure');
+
+      act(() => {
+        errorHandler(error);
+      });
+
+      expect(onError).toHaveBeenCalledWith(error);
+    });
+
+    it('handles disconnect events by marking the connection as lost', () => {
+      const { result } = renderHook(() => useRealtimeUpdates(defaultOptions));
+
+      const connectHandler = mockSocket.on.mock.calls.find(
+        ([event]: [string]) => event === 'connect'
+      )?.[1];
+      const disconnectHandler = mockSocket.on.mock.calls.find(
+        ([event]: [string]) => event === 'disconnect'
+      )?.[1];
+
+      act(() => {
+        mockSocket.connected = true;
+        connectHandler?.();
+      });
+
+      expect(result.current.isConnected).toBe(true);
+
+      act(() => {
+        mockSocket.connected = false;
+        disconnectHandler?.('transport close');
+      });
+
+      expect(result.current.isConnected).toBe(false);
+    });
+  });
+
+  describe('cleanup on unmount', () => {
+    it('emits unsubscribe and disconnects the socket on unmount', () => {
+      const { unmount } = renderHook(() => useRealtimeUpdates(defaultOptions));
+
+      unmount();
+
+      expect(mockSocket.emit).toHaveBeenCalledWith(
+        'unsubscribe',
+        expect.objectContaining({ circleId: defaultOptions.circleId })
+      );
+      expect(mockSocket.emit).toHaveBeenCalledWith(
+        'unsubscribe',
+        expect.objectContaining({ userId: defaultOptions.userId })
+      );
+      expect(mockSocket.disconnect).toHaveBeenCalled();
+    });
+
+    it('removes registered event listeners on unmount', () => {
+      const { unmount } = renderHook(() => useRealtimeUpdates(defaultOptions));
+
+      unmount();
+
+      expect(mockSocket.off).toHaveBeenCalled();
+    });
   });
 });

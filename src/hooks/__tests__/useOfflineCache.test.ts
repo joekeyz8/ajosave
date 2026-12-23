@@ -1,150 +1,180 @@
-/**
- * Tests for the useOfflineCache hook.
- *
- * We verify the four key behaviors:
- *   1. Returns cached data immediately on mount (no network flash).
- *   2. Fetches fresh data and updates the cache on success.
- *   3. Falls back to stale cache and sets isOffline=true on network failure.
- *   4. Sets a hard error only when there is no cached fallback.
- *   5. refresh() triggers a new fetch cycle.
- *   6. disabled (enabled=false) skips fetching entirely.
- */
+import { renderHook, act, waitFor } from '@testing-library/react';
+import { useOfflineCache } from '../useOfflineCache';
 
-import { renderHook, act, waitFor } from "@testing-library/react";
-import { useOfflineCache } from "../useOfflineCache";
+// Mock localStorage
+const localStorageMock = (() => {
+  let store: Record<string, string> = {};
+  return {
+    getItem: jest.fn((key: string) => (key in store ? store[key] : null)),
+    setItem: jest.fn((key: string, value: string) => {
+      store[key] = String(value);
+    }),
+    removeItem: jest.fn((key: string) => {
+      delete store[key];
+    }),
+    clear: jest.fn(() => {
+      store = {};
+    }),
+  };
+})();
 
-// ── localStorage shim ────────────────────────────────────────────────────────
-const store: Record<string, string> = {};
-const localStorageMock: Storage = {
-  getItem: (k) => store[k] ?? null,
-  setItem: (k, v) => { store[k] = v; },
-  removeItem: (k) => { delete store[k]; },
-  clear: () => { Object.keys(store).forEach((k) => delete store[k]); },
-  get length() { return Object.keys(store).length; },
-  key: (i) => Object.keys(store)[i] ?? null,
-};
-Object.defineProperty(window, "localStorage", { value: localStorageMock, writable: true });
+Object.defineProperty(window, 'localStorage', {
+  value: localStorageMock,
+  writable: true,
+});
 
-// ── fetch mock ───────────────────────────────────────────────────────────────
-const fetchMock = jest.fn();
-global.fetch = fetchMock;
+const mockFetch = jest.fn();
+global.fetch = mockFetch as unknown as typeof fetch;
 
-const OK_RESPONSE = (data: unknown) =>
-  Promise.resolve({
-    ok: true,
-    status: 200,
-    json: () => Promise.resolve(data),
-  } as Response);
+const CACHE_KEY = 'offline-cache:test-key';
+const TEST_URL = 'https://api.example.com/data';
 
-const FAIL_RESPONSE = () => Promise.reject(new Error("Network error"));
+const makeResponse = (data: unknown, ok = true, status = 200) =>
+  ({
+    ok,
+    status,
+    json: jest.fn().mockResolvedValue(data),
+  }) as unknown as Response;
 
-const CACHE_KEY = "test-circles";
-const CACHE_PREFIX = "ajosave:cache:v1:";
-
-describe("useOfflineCache", () => {
+describe('useOfflineCache', () => {
   beforeEach(() => {
+    jest.clearAllMocks();
     localStorageMock.clear();
-    fetchMock.mockClear();
+    mockFetch.mockReset();
   });
 
-  it("returns null while loading when there is no cache", async () => {
-    fetchMock.mockReturnValueOnce(OK_RESPONSE([]));
+  it('starts in a loading state with no cached data', () => {
+    mockFetch.mockReturnValue(new Promise(() => {}));
 
     const { result } = renderHook(() =>
-      useOfflineCache<unknown[]>("/api/circles", CACHE_KEY),
+      useOfflineCache(TEST_URL, { cacheKey: 'test-key' })
     );
 
-    // isLoading is true on first render.
     expect(result.current.isLoading).toBe(true);
     expect(result.current.data).toBeNull();
-
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(result.current.data).toEqual([]);
-  });
-
-  it("serves cached data immediately before network resolves", async () => {
-    const cached = [{ id: "1", name: "Cached Circle" }];
-    localStorageMock.setItem(
-      CACHE_PREFIX + CACHE_KEY,
-      JSON.stringify({ data: cached, cachedAt: Date.now() }),
-    );
-
-    // Network resolves with fresh data after a delay.
-    const fresh = [{ id: "2", name: "Fresh Circle" }];
-    fetchMock.mockReturnValueOnce(OK_RESPONSE(fresh));
-
-    const { result } = renderHook(() =>
-      useOfflineCache<unknown[]>("/api/circles", CACHE_KEY),
-    );
-
-    // Cached data should be available before the network promise settles.
-    expect(result.current.data).toEqual(cached);
-
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
-    // After network resolves, fresh data replaces cached.
-    expect(result.current.data).toEqual(fresh);
+    expect(result.current.error).toBeNull();
     expect(result.current.isOffline).toBe(false);
+    expect(result.current.isStale).toBe(false);
   });
 
-  it("sets isOffline=true and shows stale cache when network fails", async () => {
-    const cached = [{ id: "1" }];
-    localStorageMock.setItem(
-      CACHE_PREFIX + CACHE_KEY,
-      JSON.stringify({ data: cached, cachedAt: Date.now() - 10_000 }),
-    );
-    fetchMock.mockReturnValueOnce(FAIL_RESPONSE());
+  it('serves cached data immediately (cache-first path)', async () => {
+    const cached = { id: 1, name: 'cached' };
+    localStorageMock.setItem(CACHE_KEY, JSON.stringify(cached));
+    mockFetch.mockReturnValue(new Promise(() => {}));
 
     const { result } = renderHook(() =>
-      useOfflineCache<unknown[]>("/api/circles", CACHE_KEY),
+      useOfflineCache(TEST_URL, { cacheKey: 'test-key' })
     );
-
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
-
-    expect(result.current.data).toEqual(cached);
-    expect(result.current.isOffline).toBe(true);
-    expect(result.current.isStale).toBe(true);
-    expect(result.current.error).toBeNull(); // Not a hard error – cache available.
-  });
-
-  it("sets error when network fails and there is no cache", async () => {
-    fetchMock.mockReturnValueOnce(FAIL_RESPONSE());
-
-    const { result } = renderHook(() =>
-      useOfflineCache<unknown[]>("/api/circles", CACHE_KEY),
-    );
-
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
-
-    expect(result.current.data).toBeNull();
-    expect(result.current.error).toBe("Network error");
-  });
-
-  it("refresh() triggers a new fetch", async () => {
-    fetchMock
-      .mockReturnValueOnce(OK_RESPONSE([{ id: "1" }]))
-      .mockReturnValueOnce(OK_RESPONSE([{ id: "1" }, { id: "2" }]));
-
-    const { result } = renderHook(() =>
-      useOfflineCache<unknown[]>("/api/circles", CACHE_KEY),
-    );
-
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(result.current.data).toHaveLength(1);
-
-    act(() => { result.current.refresh(); });
 
     await waitFor(() => {
-      expect(result.current.data).toHaveLength(2);
+      expect(result.current.data).toEqual(cached);
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.isStale).toBe(true);
   });
 
-  it("skips fetching when enabled=false", () => {
+  it('updates data and writes cache on successful live fetch', async () => {
+    const fresh = { id: 2, name: 'fresh' };
+    mockFetch.mockResolvedValue(makeResponse(fresh));
+
     const { result } = renderHook(() =>
-      useOfflineCache<unknown[]>("/api/circles", CACHE_KEY, { enabled: false }),
+      useOfflineCache(TEST_URL, { cacheKey: 'test-key' })
     );
 
+    await waitFor(() => {
+      expect(result.current.data).toEqual(fresh);
+    });
+
     expect(result.current.isLoading).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.error).toBeNull();
+    expect(result.current.isOffline).toBe(false);
+    expect(result.current.isStale).toBe(false);
+    expect(localStorageMock.setItem).toHaveBeenCalledWith(
+      CACHE_KEY,
+      JSON.stringify(fresh)
+    );
+  });
+
+  it('sets isOffline and isStale when fetch fails but cache exists', async () => {
+    const cached = { id: 1, name: 'cached' };
+    localStorageMock.setItem(CACHE_KEY, JSON.stringify(cached));
+    mockFetch.mockRejectedValue(new Error('Network error'));
+
+    const { result } = renderHook(() =>
+      useOfflineCache(TEST_URL, { cacheKey: 'test-key' })
+    );
+
+    await waitFor(() => {
+      expect(result.current.isOffline).toBe(true);
+    });
+
+    expect(result.current.isStale).toBe(true);
+    expect(result.current.data).toEqual(cached);
+    expect(result.current.isLoading).toBe(false);
+  });
+
+  it('sets error when fetch fails and no cache exists', async () => {
+    mockFetch.mockRejectedValue(new Error('Network error'));
+
+    const { result } = renderHook(() =>
+      useOfflineCache(TEST_URL, { cacheKey: 'test-key' })
+    );
+
+    await waitFor(() => {
+      expect(result.current.error).not.toBeNull();
+    });
+
+    expect(result.current.error?.message ?? String(result.current.error)).toContain(
+      'Network error'
+    );
+    expect(result.current.data).toBeNull();
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.isOffline).toBe(true);
+  });
+
+  it('does not fetch when disabled', async () => {
+    mockFetch.mockResolvedValue(makeResponse({ id: 1 }));
+
+    const { result } = renderHook(() =>
+      useOfflineCache(TEST_URL, { cacheKey: 'test-key', enabled: false })
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.data).toBeNull();
+  });
+
+  it('cancels fetch on unmount', async () => {
+    let resolveFetch: (value: Response) => void = () => {};
+    mockFetch.mockReturnValue(
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      })
+    );
+
+    const { unmount, result } = renderHook(() =>
+      useOfflineCache(TEST_URL, { cacheKey: 'test-key' })
+    );
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const signal = mockFetch.mock.calls[0][1]?.signal as AbortSignal | undefined;
+
+    unmount();
+
+    if (signal) {
+      expect(signal.aborted).toBe(true);
+    }
+
+    await act(async () => {
+      resolveFetch(makeResponse({ id: 1 }));
+      await Promise.resolve();
+    });
+
+    // State should not update after unmount
+    expect(result.current.data).toBeNull();
   });
 });

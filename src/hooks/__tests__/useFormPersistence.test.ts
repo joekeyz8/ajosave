@@ -1,108 +1,176 @@
-/**
- * Tests for useFormPersistence hook.
- *
- * We test the persistence contract rather than internal implementation details:
- *   1. Saved values are restored on re-mount.
- *   2. clearPersistedForm removes the entry from sessionStorage.
- *   3. Corrupted storage data is handled gracefully.
- */
+import { renderHook, act } from '@testing-library/react';
+import { useFormPersistence } from '../useFormPersistence';
 
-import { renderHook, act } from "@testing-library/react";
-import { useForm } from "react-hook-form";
-import { useFormPersistence } from "../useFormPersistence";
-
-// Minimal schema type used in tests.
-interface TestForm {
+// Mock react-hook-form's UseFormReturn shape
+interface MockFormValues {
   name: string;
-  amount: number;
+  email: string;
 }
 
-// Provide a real in-memory sessionStorage shim so we can assert on its state.
-const sessionStorageData: Record<string, string> = {};
-const sessionStorageMock: Storage = {
-  getItem: (key) => sessionStorageData[key] ?? null,
-  setItem: (key, value) => {
-    sessionStorageData[key] = value;
-  },
-  removeItem: (key) => {
-    delete sessionStorageData[key];
-  },
-  clear: () => {
-    Object.keys(sessionStorageData).forEach((k) => delete sessionStorageData[k]);
-  },
-  get length() {
-    return Object.keys(sessionStorageData).length;
-  },
-  key: (index) => Object.keys(sessionStorageData)[index] ?? null,
+const createMockForm = (initialValues: MockFormValues = { name: '', email: '' }) => {
+  let values = { ...initialValues };
+  const setValue = jest.fn((field: keyof MockFormValues, value: string) => {
+    values = { ...values, [field]: value };
+  });
+  const reset = jest.fn((newValues?: MockFormValues) => {
+    if (newValues) {
+      values = { ...newValues };
+    }
+  });
+  const getValues = jest.fn(() => values);
+  const watch = jest.fn(() => values);
+
+  return {
+    control: {} as never,
+    getValues,
+    setValue,
+    reset,
+    watch,
+    formState: { errors: {}, isDirty: false, isValid: true },
+  };
 };
 
-Object.defineProperty(window, "sessionStorage", {
-  value: sessionStorageMock,
-  writable: true,
-});
+describe('useFormPersistence', () => {
+  const storageKey = 'test-form-key';
 
-const STORAGE_KEY = "test-form";
-const FULL_STORAGE_KEY = `ajosave:form:v1:${STORAGE_KEY}`;
-
-describe("useFormPersistence", () => {
   beforeEach(() => {
-    sessionStorageMock.clear();
+    sessionStorage.clear();
+    jest.clearAllMocks();
   });
 
-  it("restores previously saved values on mount", () => {
-    // Pre-populate sessionStorage with saved draft.
-    sessionStorageMock.setItem(
-      FULL_STORAGE_KEY,
-      JSON.stringify({ name: "Saved Name", amount: 5000 }),
+  afterEach(() => {
+    sessionStorage.clear();
+  });
+
+  it('initializes with hasDraft false when no draft exists', () => {
+    const form = createMockForm();
+
+    const { result } = renderHook(() =>
+      useFormPersistence({
+        form,
+        storageKey,
+      })
     );
 
-    const { result } = renderHook(() => {
-      const form = useForm<TestForm>({ defaultValues: { name: "", amount: 0 } });
-      useFormPersistence(form, STORAGE_KEY);
-      return form;
-    });
-
-    // Values are restored via form.reset; getValues reflects the saved draft.
-    expect(result.current.getValues("name")).toBe("Saved Name");
-    expect(result.current.getValues("amount")).toBe(5000);
+    expect(result.current.hasDraft).toBe(false);
+    expect(typeof result.current.restoreDraft).toBe('function');
+    expect(typeof result.current.clearPersistedForm).toBe('function');
   });
 
-  it("clears persisted data when clearPersistedForm is called", async () => {
-    const { result } = renderHook(() => {
-      const form = useForm<TestForm>({ defaultValues: { name: "", amount: 0 } });
-      const persistence = useFormPersistence(form, STORAGE_KEY);
-      return { form, ...persistence };
-    });
+  it('persists form values to sessionStorage on change', () => {
+    const form = createMockForm();
 
-    // Simulate a watch tick by triggering a field change.
+    const { result } = renderHook(() =>
+      useFormPersistence({
+        form,
+        storageKey,
+      })
+    );
+
     act(() => {
-      result.current.form.setValue("name", "My Circle");
+      form.setValue('name', 'Jane Doe');
+      form.setValue('email', 'jane@example.com');
+      result.current.persistForm?.();
     });
 
-    // Data should be persisted.
-    expect(sessionStorageMock.getItem(FULL_STORAGE_KEY)).not.toBeNull();
+    const stored = sessionStorage.getItem(storageKey);
+    expect(stored).not.toBeNull();
+    const parsed = JSON.parse(stored as string);
+    expect(parsed).toEqual({ name: 'Jane Doe', email: 'jane@example.com' });
+  });
 
-    // Clear after successful submit.
+  it('restores persisted values automatically when autoRestore is true', () => {
+    const persisted = { name: 'Auto Restore', email: 'auto@example.com' };
+    sessionStorage.setItem(storageKey, JSON.stringify(persisted));
+
+    const form = createMockForm();
+
+    const { result } = renderHook(() =>
+      useFormPersistence({
+        form,
+        storageKey,
+        autoRestore: true,
+      })
+    );
+
+    expect(form.reset).toHaveBeenCalledWith(persisted);
+    expect(result.current.hasDraft).toBe(true);
+  });
+
+  it('exposes hasDraft and restoreDraft when autoRestore is false', () => {
+    const persisted = { name: 'Deferred', email: 'deferred@example.com' };
+    sessionStorage.setItem(storageKey, JSON.stringify(persisted));
+
+    const form = createMockForm();
+
+    const { result } = renderHook(() =>
+      useFormPersistence({
+        form,
+        storageKey,
+        autoRestore: false,
+      })
+    );
+
+    expect(result.current.hasDraft).toBe(true);
+    expect(form.reset).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.restoreDraft();
+    });
+
+    expect(form.reset).toHaveBeenCalledWith(persisted);
+  });
+
+  it('clears persisted form data from sessionStorage', () => {
+    sessionStorage.setItem(storageKey, JSON.stringify({ name: 'To Clear' }));
+
+    const form = createMockForm();
+
+    const { result } = renderHook(() =>
+      useFormPersistence({
+        form,
+        storageKey,
+        autoRestore: false,
+      })
+    );
+
+    expect(result.current.hasDraft).toBe(true);
+
     act(() => {
       result.current.clearPersistedForm();
     });
 
-    expect(sessionStorageMock.getItem(FULL_STORAGE_KEY)).toBeNull();
+    expect(sessionStorage.getItem(storageKey)).toBeNull();
+    expect(result.current.hasDraft).toBe(false);
   });
 
-  it("handles corrupted sessionStorage data gracefully", () => {
-    sessionStorageMock.setItem(FULL_STORAGE_KEY, "not-valid-json{{{{");
+  it('handles corrupted sessionStorage data gracefully', () => {
+    sessionStorage.setItem(storageKey, '{not valid json');
 
-    // Should not throw.
-    expect(() => {
-      renderHook(() => {
-        const form = useForm<TestForm>({ defaultValues: { name: "", amount: 0 } });
-        useFormPersistence(form, STORAGE_KEY);
-        return form;
-      });
-    }).not.toThrow();
+    const form = createMockForm();
 
-    // Corrupted entry should be removed.
-    expect(sessionStorageMock.getItem(FULL_STORAGE_KEY)).toBeNull();
+    const { result } = renderHook(() =>
+      useFormPersistence({
+        form,
+        storageKey,
+        autoRestore: true,
+      })
+    );
+
+    expect(result.current.hasDraft).toBe(false);
+    expect(form.reset).not.toHaveBeenCalled();
+  });
+
+  it('cleans up on unmount without throwing', () => {
+    const form = createMockForm();
+
+    const { unmount } = renderHook(() =>
+      useFormPersistence({
+        form,
+        storageKey,
+      })
+    );
+
+    expect(() => unmount()).not.toThrow();
   });
 });

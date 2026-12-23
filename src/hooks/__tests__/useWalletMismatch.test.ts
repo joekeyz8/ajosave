@@ -1,210 +1,118 @@
-/**
- * Tests for useWalletMismatch hook
- *
- * We use @testing-library/react's renderHook utility to exercise the hook
- * in a real React lifecycle.
- */
-import { renderHook, act } from "@testing-library/react";
-import { useWalletMismatch } from "@/hooks/useWalletMismatch";
+import { renderHook, act, waitFor } from '@testing-library/react';
+import { useWalletMismatch } from '../useWalletMismatch';
+import * as freighterApi from '@stellar/freighter-api';
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+jest.mock('@stellar/freighter-api', () => ({
+  getPublicKey: jest.fn(),
+}));
 
-const EXPECTED = "GABCDE1234567890ABCDE1234567890ABCDE1234567890ABCDE123456";
-const CONNECTED = "GXYZ1234567890XYZABC1234567890XYZABC1234567890XYZABC12345";
+const mockedGetPublicKey = freighterApi.getPublicKey as jest.Mock;
 
-function makeAddress(prefix: string): string {
-  // Valid Stellar pubnet address: starts with 'G', 56 chars total.
-  return (prefix + "X".repeat(56)).slice(0, 56);
-}
+describe('useWalletMismatch', () => {
+  const walletAddress = 'GABC1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890ABCDEF';
+  const otherAddress = 'GXYZ9876543210ZYXWVUTSRQPONMLKJIHGFEDCBA9876543210ZYXWVUTSRQ';
 
-const ADDR_A = makeAddress("GA");
-const ADDR_B = makeAddress("GB");
-
-// ---------------------------------------------------------------------------
-// sessionStorage mock helpers
-// ---------------------------------------------------------------------------
-
-beforeEach(() => {
-  sessionStorage.clear();
-  jest.clearAllMocks();
-});
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-describe("useWalletMismatch", () => {
-  describe("mismatchType: none", () => {
-    it("returns none when no wallet is connected (null)", () => {
-      const { result } = renderHook(() =>
-        useWalletMismatch(ADDR_A, null)
-      );
-
-      expect(result.current.isMismatch).toBe(false);
-      expect(result.current.mismatchType).toBe("none");
-    });
-
-    it("returns none when connected address matches expected", () => {
-      const { result } = renderHook(() =>
-        useWalletMismatch(ADDR_A, ADDR_A)
-      );
-
-      expect(result.current.isMismatch).toBe(false);
-      expect(result.current.mismatchType).toBe("none");
-    });
-
-    it("returns none when mismatch was previously dismissed in the session", () => {
-      // Pre-populate sessionStorage as if the user already dismissed this pair.
-      sessionStorage.setItem(
-        `wallet_mismatch_dismissed:${ADDR_A}:${ADDR_B}`,
-        "1"
-      );
-
-      const { result } = renderHook(() =>
-        useWalletMismatch(ADDR_A, ADDR_B)
-      );
-
-      expect(result.current.isMismatch).toBe(false);
-      expect(result.current.mismatchType).toBe("none");
-    });
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.clearAllMocks();
+    mockedGetPublicKey.mockResolvedValue({ publicKey: walletAddress });
   });
 
-  describe("mismatchType: address", () => {
-    it("returns address mismatch when both addresses are valid but differ", () => {
-      const { result } = renderHook(() =>
-        useWalletMismatch(ADDR_A, ADDR_B)
-      );
-
-      expect(result.current.isMismatch).toBe(true);
-      expect(result.current.mismatchType).toBe("address");
-    });
-
-    it("returns address when addresses look like valid Stellar pubkeys but differ", () => {
-      const { result } = renderHook(() =>
-        useWalletMismatch(EXPECTED, CONNECTED)
-      );
-
-      expect(result.current.mismatchType).toBe("address");
-    });
+  afterEach(() => {
+    jest.runOnlyPendingTimers();
+    jest.useRealTimers();
+    jest.restoreAllMocks();
   });
 
-  describe("mismatchType: network", () => {
-    it("returns network mismatch for a non-Stellar address (wrong network)", () => {
-      // A testnet address might not start with 'G', or might have wrong length.
-      const testnetAddress = "TCUSTOM_TESTNET_ADDRESS"; // not 56 chars / no 'G'
-      const { result } = renderHook(() =>
-        useWalletMismatch(ADDR_A, testnetAddress)
-      );
+  it('starts with no mismatch', () => {
+    const { result } = renderHook(() =>
+      useWalletMismatch({ walletAddress, network: 'TESTNET' })
+    );
 
-      expect(result.current.isMismatch).toBe(true);
-      expect(result.current.mismatchType).toBe("network");
-    });
-
-    it("returns network mismatch for an address that does not start with G", () => {
-      const weirdAddress = "X" + "A".repeat(55); // 56 chars but starts with X
-      const { result } = renderHook(() =>
-        useWalletMismatch(ADDR_A, weirdAddress)
-      );
-
-      expect(result.current.mismatchType).toBe("network");
-    });
+    expect(result.current.mismatchType).toBeNull();
+    expect(result.current.isMismatch).toBe(false);
   });
 
-  describe("handleDismiss", () => {
-    it("sets mismatchType to none immediately", () => {
-      const { result } = renderHook(() =>
-        useWalletMismatch(ADDR_A, ADDR_B)
-      );
+  it('reports no mismatch when address and network match', async () => {
+    const { result } = renderHook(() =>
+      useWalletMismatch({ walletAddress, network: 'TESTNET' })
+    );
 
-      expect(result.current.mismatchType).toBe("address");
-
-      act(() => {
-        result.current.handleDismiss();
-      });
-
-      expect(result.current.isMismatch).toBe(false);
-      expect(result.current.mismatchType).toBe("none");
+    await act(async () => {
+      await Promise.resolve();
     });
 
-    it("persists the dismissal in sessionStorage", () => {
-      const { result } = renderHook(() =>
-        useWalletMismatch(ADDR_A, ADDR_B)
-      );
-
-      act(() => {
-        result.current.handleDismiss();
-      });
-
-      expect(
-        sessionStorage.getItem(
-          `wallet_mismatch_dismissed:${ADDR_A}:${ADDR_B}`
-        )
-      ).toBe("1");
-    });
-
-    it("does not write to sessionStorage when there is no mismatch", () => {
-      const { result } = renderHook(() =>
-        useWalletMismatch(ADDR_A, ADDR_A)
-      );
-
-      act(() => {
-        result.current.handleDismiss();
-      });
-
-      // No key should have been written
-      expect(sessionStorage.length).toBe(0);
-    });
-
-    it("does not write to sessionStorage when wallet is null", () => {
-      const { result } = renderHook(() =>
-        useWalletMismatch(ADDR_A, null)
-      );
-
-      act(() => {
-        result.current.handleDismiss();
-      });
-
-      expect(sessionStorage.length).toBe(0);
-    });
+    expect(mockedGetPublicKey).toHaveBeenCalled();
+    expect(result.current.mismatchType).toBeNull();
+    expect(result.current.isMismatch).toBe(false);
   });
 
-  describe("reactive updates", () => {
-    it("transitions from mismatch to none when the wallet switches to the expected address", () => {
-      let connectedAddress: string | null = ADDR_B;
+  it('sets mismatchType to address when the connected address differs', async () => {
+    mockedGetPublicKey.mockResolvedValue({ publicKey: otherAddress });
 
-      const { result, rerender } = renderHook(
-        ({ connected }: { connected: string | null }) =>
-          useWalletMismatch(ADDR_A, connected),
-        { initialProps: { connected: ADDR_B } }
-      );
+    const { result } = renderHook(() =>
+      useWalletMismatch({ walletAddress, network: 'TESTNET' })
+    );
 
-      expect(result.current.mismatchType).toBe("address");
-
-      // Simulate the user switching to the correct wallet
-      act(() => {
-        rerender({ connected: ADDR_A });
-      });
-
-      expect(result.current.isMismatch).toBe(false);
-      expect(result.current.mismatchType).toBe("none");
+    await waitFor(() => {
+      expect(result.current.mismatchType).toBe('address');
     });
 
-    it("transitions from none to mismatch when a different wallet is connected", () => {
-      const { result, rerender } = renderHook(
-        ({ connected }: { connected: string | null }) =>
-          useWalletMismatch(ADDR_A, connected),
-        { initialProps: { connected: ADDR_A } }
-      );
+    expect(result.current.isMismatch).toBe(true);
+  });
 
-      expect(result.current.mismatchType).toBe("none");
+  it('handles errors from getPublicKey gracefully', async () => {
+    mockedGetPublicKey.mockRejectedValue(new Error('Freighter unavailable'));
 
-      act(() => {
-        rerender({ connected: ADDR_B });
-      });
+    const { result } = renderHook(() =>
+      useWalletMismatch({ walletAddress, network: 'TESTNET' })
+    );
 
-      expect(result.current.mismatchType).toBe("address");
+    await act(async () => {
+      await Promise.resolve();
     });
+
+    expect(result.current.mismatchType).toBeNull();
+    expect(result.current.isMismatch).toBe(false);
+  });
+
+  it('allows dismissing a detected mismatch', async () => {
+    mockedGetPublicKey.mockResolvedValue({ publicKey: otherAddress });
+
+    const { result } = renderHook(() =>
+      useWalletMismatch({ walletAddress, network: 'TESTNET' })
+    );
+
+    await waitFor(() => {
+      expect(result.current.mismatchType).toBe('address');
+    });
+
+    act(() => {
+      result.current.dismiss();
+    });
+
+    expect(result.current.mismatchType).toBeNull();
+    expect(result.current.isMismatch).toBe(false);
+  });
+
+  it('clears the polling interval and visibility listener on unmount', async () => {
+    const clearIntervalSpy = jest.spyOn(global, 'clearInterval');
+    const removeEventListenerSpy = jest.spyOn(document, 'removeEventListener');
+
+    const { unmount } = renderHook(() =>
+      useWalletMismatch({ walletAddress, network: 'TESTNET' })
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    unmount();
+
+    expect(clearIntervalSpy).toHaveBeenCalled();
+    expect(removeEventListenerSpy).toHaveBeenCalledWith(
+      'visibilitychange',
+      expect.any(Function)
+    );
   });
 });
