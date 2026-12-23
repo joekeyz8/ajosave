@@ -66,4 +66,16 @@ export async function getUsdcBalance(publicKey: string): Promise<string> {
   }
 }
 
+/**
+ * Build an environment-aware Stellar block explorer URL for a transaction hash.
+ * Uses Stellar Expert, selecting the public or testnet network based on
+ * `serverConfig.stellar.network`. Returns `null` when no hash is available.
+ */
+export function getStellarExplorerTxUrl(txHash: string | null | undefined): string | null {
+  const hash = txHash?.trim();
+  if (!hash) return null;
+  const network = serverConfig.stellar.network === "mainnet" ? "public" : "testnet";
+  return `https://stellar.expert/explorer/${network}/tx/${encodeURIComponent(hash)}`;
+}
+
 export { server as horizonServer, USDC, networkPassphrase };

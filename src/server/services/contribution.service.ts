@@ -1,6 +1,5 @@
 import logger from "@/lib/logger";
 import { query } from "@/lib/db";
-import { query } from "@/lib/db";
 import { randomUUID } from "crypto";
 import type { Contribution } from "@/types";
 
@@ -227,4 +226,224 @@ export async function isCircleMember(
     isMember: rows[0]?.is_member ?? false,
     isAdmin: rows[0]?.is_admin ?? false,
   };
+}
+
+/** Milestone thresholds (in consecutive on-time cycles) that earn a badge. */
+export const STREAK_MILESTONES = [3, 6, 12] as const;
+
+export type StreakMilestone = (typeof STREAK_MILESTONES)[number];
+
+/** Streak state for a single member within a single circle. */
+export interface ContributionStreak {
+  memberId: string;
+  circleId: string;
+  currentStreak: number;
+  longestStreak: number;
+  lastContributionCycle: number | null;
+  updatedAt: string | null;
+}
+
+/** A milestone badge earned by a member for a circle. */
+export interface StreakBadge {
+  milestone: StreakMilestone;
+  label: string;
+  earned: boolean;
+}
+
+/**
+ * Return the milestone badges for a streak length. Badges are cumulative:
+ * a 12-cycle streak also satisfies the 3 and 6 cycle milestones.
+ */
+export function computeStreakBadges(currentStreak: number): StreakBadge[] {
+  const streak = Math.max(0, Math.floor(currentStreak));
+  return STREAK_MILESTONES.map((milestone) => ({
+    milestone,
+    label: `${milestone}-cycle streak`,
+    earned: streak >= milestone,
+  }));
+}
+
+/** Return the highest milestone reached for a streak (or null if none). */
+export function getHighestStreakMilestone(
+  currentStreak: number
+): StreakMilestone | null {
+  let highest: StreakMilestone | null = null;
+  for (const milestone of STREAK_MILESTONES) {
+    if (currentStreak >= milestone) highest = milestone;
+  }
+  return highest;
+}
+
+/**
+ * Read the streak record for a member in a circle. Returns a zeroed streak
+ * when no record exists yet.
+ */
+export async function getMemberStreak(
+  circleId: string,
+  memberId: string
+): Promise<ContributionStreak> {
+  const { rows } = await query<{
+    memberId: string;
+    circleId: string;
+    currentStreak: number;
+    longestStreak: number;
+    lastContributionCycle: number | null;
+    updatedAt: string | null;
+  }>(
+    `SELECT
+       member_id               AS "memberId",
+       circle_id               AS "circleId",
+       current_streak          AS "currentStreak",
+       longest_streak          AS "longestStreak",
+       last_contribution_cycle AS "lastContributionCycle",
+       updated_at              AS "updatedAt"
+     FROM contribution_streaks
+     WHERE circle_id = $1 AND member_id = $2`,
+    [circleId, memberId]
+  );
+
+  const row = rows[0];
+  if (!row) {
+    return {
+      memberId,
+      circleId,
+      currentStreak: 0,
+      longestStreak: 0,
+      lastContributionCycle: null,
+      updatedAt: null,
+    };
+  }
+  return row;
+}
+
+/**
+ * Read streak records for every member of a circle (used by the circle member
+ * list to render badges). Members without a record are omitted.
+ */
+export async function getCircleStreaks(
+  circleId: string
+): Promise<ContributionStreak[]> {
+  const { rows } = await query<ContributionStreak>(
+    `SELECT
+       member_id               AS "memberId",
+       circle_id               AS "circleId",
+       current_streak          AS "currentStreak",
+       longest_streak          AS "longestStreak",
+       last_contribution_cycle AS "lastContributionCycle",
+       updated_at              AS "updatedAt"
+     FROM contribution_streaks
+     WHERE circle_id = $1`,
+    [circleId]
+  );
+  return rows;
+}
+
+/**
+ * Record an on-time confirmed contribution for a member in a cycle.
+ *
+ * - Increments the current streak (idempotent per cycle: re-recording the same
+ *   cycle does not double-count).
+ * - Preserves the streak when the contribution was made within a grace period.
+ * - Updates the longest streak when the current streak exceeds it.
+ */
+export async function recordOnTimeContribution(
+  circleId: string,
+  memberId: string,
+  cycleNumber: number,
+  options: { gracePeriodUsed?: boolean } = {}
+): Promise<ContributionStreak> {
+  const gracePeriodUsed = options.gracePeriodUsed ?? false;
+
+  const { rows } = await query<ContributionStreak>(
+    `INSERT INTO contribution_streaks (
+       circle_id, member_id, current_streak, longest_streak,
+       last_contribution_cycle, updated_at
+     )
+     VALUES ($1, $2, 1, 1, $3, NOW())
+     ON CONFLICT (circle_id, member_id) DO UPDATE
+       SET current_streak = CASE
+             WHEN contribution_streaks.last_contribution_cycle = EXCLUDED.last_contribution_cycle
+               THEN contribution_streaks.current_streak
+             ELSE contribution_streaks.current_streak + 1
+           END,
+           longest_streak = GREATEST(
+             contribution_streaks.longest_streak,
+             CASE
+               WHEN contribution_streaks.last_contribution_cycle = EXCLUDED.last_contribution_cycle
+                 THEN contribution_streaks.current_streak
+               ELSE contribution_streaks.current_streak + 1
+             END
+           ),
+           last_contribution_cycle = GREATEST(
+             COALESCE(contribution_streaks.last_contribution_cycle, 0),
+             EXCLUDED.last_contribution_cycle
+           ),
+           updated_at = NOW()
+     RETURNING
+       member_id               AS "memberId",
+       circle_id               AS "circleId",
+       current_streak          AS "currentStreak",
+       longest_streak          AS "longestStreak",
+       last_contribution_cycle AS "lastContributionCycle",
+       updated_at              AS "updatedAt"`,
+    [circleId, memberId, cycleNumber]
+  );
+
+  const streak = rows[0];
+  if (gracePeriodUsed) {
+    logger.debug(
+      { circleId, memberId, cycleNumber, currentStreak: streak?.currentStreak },
+      "Contribution streak preserved via grace period"
+    );
+  }
+  return streak;
+}
+
+/**
+ * Reset a member's current streak after a missed contribution. The longest
+ * streak is retained for historical display.
+ */
+export async function resetMemberStreak(
+  circleId: string,
+  memberId: string
+): Promise<ContributionStreak> {
+  const { rows } = await query<ContributionStreak>(
+    `INSERT INTO contribution_streaks (
+       circle_id, member_id, current_streak, longest_streak,
+       last_contribution_cycle, updated_at
+     )
+     VALUES ($1, $2, 0, 0, NULL, NOW())
+     ON CONFLICT (circle_id, member_id) DO UPDATE
+       SET current_streak = 0,
+           updated_at = NOW()
+     RETURNING
+       member_id               AS "memberId",
+       circle_id               AS "circleId",
+       current_streak          AS "currentStreak",
+       longest_streak          AS "longestStreak",
+       last_contribution_cycle AS "lastContributionCycle",
+       updated_at              AS "updatedAt"`,
+    [circleId, memberId]
+  );
+
+  logger.info(
+    { circleId, memberId },
+    "Contribution streak reset after missed contribution"
+  );
+  return rows[0];
+}
+
+/**
+ * Apply a missed contribution for a member: resets the streak unless the
+ * member covered the cycle within a grace period.
+ */
+export async function recordMissedContribution(
+  circleId: string,
+  memberId: string,
+  options: { gracePeriodUsed?: boolean } = {}
+): Promise<ContributionStreak> {
+  if (options.gracePeriodUsed) {
+    return getMemberStreak(circleId, memberId);
+  }
+  return resetMemberStreak(circleId, memberId);
 }

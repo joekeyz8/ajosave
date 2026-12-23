@@ -22,9 +22,15 @@ export default function ProfilePage() {
   const [referralMsg, setReferralMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [applyingCode, setApplyingCode] = useState(false);
   const [copied, setCopied] = useState(false);
-  type Cert = { circleId: string; circleName: string; cyclesCompleted: number; totalSavedUsdc: string; txHash: string; issuedAt: string };
-  const [certificates, setCertificates] = useState<Cert[]>([]);
   const [certificates, setCertificates] = useState<import("@/server/services/certificate.service").Certificate[]>([]);
+  type StreakData = {
+    currentStreak: number;
+    longestStreak: number;
+    badges: number[];
+    circles?: { circleId: string; circleName: string; currentStreak: number; badges: number[] }[];
+  };
+  const [streak, setStreak] = useState<StreakData | null>(null);
+  const STREAK_MILESTONES = [3, 6, 12] as const;
 
   useEffect(() => {
     if (status === "unauthenticated") router.push("/auth/login");
@@ -52,6 +58,10 @@ export default function ProfilePage() {
     fetch("/api/v1/users/me/certificates")
       .then((r) => r.json())
       .then((json) => { if (json.success) setCertificates(json.data); })
+      .catch(() => {});
+    fetch("/api/v1/users/me/streak")
+      .then((r) => r.json())
+      .then((json) => { if (json.success) setStreak(json.data); })
       .catch(() => {});
   }, [status]);
 
@@ -158,6 +168,72 @@ export default function ProfilePage() {
               </div>
             </div>
           </div>
+        </section>
+
+        {/* ── Contribution streak ── */}
+        <section className="card" style={{ marginBottom: "var(--space-6)" }}>
+          <h2 className={styles.sectionTitle}>Contribution Streak</h2>
+          {streak ? (
+            <>
+              <div className={styles.statsGrid}>
+                <div className={styles.statItem}>
+                  <span className={styles.statValue} style={{ color: "var(--color-success)" }}>
+                    🔥 {streak.currentStreak}
+                  </span>
+                  <span className={styles.statLabel}>Current streak (cycles)</span>
+                </div>
+                <div className={styles.statItem}>
+                  <span className={styles.statValue}>{streak.longestStreak}</span>
+                  <span className={styles.statLabel}>Longest streak</span>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: "var(--space-3)", flexWrap: "wrap", marginTop: "var(--space-4)" }}>
+                {STREAK_MILESTONES.map((milestone) => {
+                  const earned = streak.badges.includes(milestone);
+                  return (
+                    <span
+                      key={milestone}
+                      className="badge"
+                      title={earned ? `${milestone}-cycle streak badge earned` : `Contribute ${milestone} cycles in a row to earn this badge`}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "0.25rem",
+                        padding: "0.25rem 0.75rem",
+                        borderRadius: "999px",
+                        fontSize: "0.875rem",
+                        fontWeight: 600,
+                        border: `1px solid ${earned ? "var(--color-success)" : "var(--color-border, #d1d5db)"}`,
+                        color: earned ? "var(--color-success)" : "var(--color-text-muted, #6b7280)",
+                        opacity: earned ? 1 : 0.6,
+                      }}
+                    >
+                      {earned ? "🏅" : "🔒"} {milestone}-cycle
+                    </span>
+                  );
+                })}
+              </div>
+              {streak.circles && streak.circles.length > 0 && (
+                <ul style={{ listStyle: "none", padding: 0, margin: "var(--space-4) 0 0", display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+                  {streak.circles.map((c) => (
+                    <li key={c.circleId} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.875rem" }}>
+                      <span>{c.circleName}</span>
+                      <span>
+                        🔥 {c.currentStreak}
+                        {c.badges.length > 0 && (
+                          <span style={{ marginLeft: "0.5rem" }}>
+                            {c.badges.map((b) => `🏅${b}`).join(" ")}
+                          </span>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <div className="skeleton" style={{ height: "2rem", width: "10rem" }} />
+          )}
         </section>
 
         {/* ── Contribution history ── */}

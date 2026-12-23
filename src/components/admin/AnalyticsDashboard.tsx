@@ -26,6 +26,13 @@ interface CircleAnalytics {
   defaultedMembersCount: number;
 }
 
+interface ReminderDeliveryStats {
+  total: number;
+  sent: number;
+  failed: number;
+  deliveryRate: number;
+}
+
 type SortKey = "circleName" | "status" | "totalSaved" | "completionRate" | "defaultRate" | "activeMembersCount";
 type SortOrder = "asc" | "desc";
 
@@ -33,6 +40,7 @@ export function AnalyticsDashboard() {
   const [data, setData] = useState<{
     dailyAnalytics: DailyAnalyticsRow[];
     circleAnalytics: CircleAnalytics[];
+    reminderDeliveryStats?: ReminderDeliveryStats;
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -136,6 +144,24 @@ export function AnalyticsDashboard() {
     };
   }, [data?.dailyAnalytics]);
 
+  // Reminder delivery stats (falls back to zeroed values when unavailable)
+  const reminderStats = useMemo<ReminderDeliveryStats>(() => {
+    const stats = data?.reminderDeliveryStats;
+    if (!stats) {
+      return { total: 0, sent: 0, failed: 0, deliveryRate: 0 };
+    }
+    const total = Number(stats.total) || 0;
+    const sent = Number(stats.sent) || 0;
+    const failed = Number(stats.failed) || 0;
+    const deliveryRate =
+      typeof stats.deliveryRate === "number"
+        ? stats.deliveryRate
+        : total > 0
+        ? (sent / total) * 100
+        : 0;
+    return { total, sent, failed, deliveryRate };
+  }, [data?.reminderDeliveryStats]);
+
   // Dynamic calculations for custom SVG total saved over time chart
   const savedChartPath = useMemo(() => {
     if (!data?.dailyAnalytics || data.dailyAnalytics.length < 2) return "";
@@ -237,6 +263,13 @@ export function AnalyticsDashboard() {
           <span className={styles.metricLabel}>Contribution Default Rate</span>
           <span className={styles.metricValue}>{kpis.avgDefaultRate.toFixed(1)}%</span>
           <span className={styles.metricSubtitle}>Missed vs confirmed payments</span>
+        </div>
+        <div className={`${styles.metricCard} ${styles.completion}`}>
+          <span className={styles.metricLabel}>Reminder Delivery Rate</span>
+          <span className={styles.metricValue}>{reminderStats.deliveryRate.toFixed(1)}%</span>
+          <span className={styles.metricSubtitle}>
+            {reminderStats.sent} sent · {reminderStats.failed} failed · {reminderStats.total} total
+          </span>
         </div>
       </div>
 

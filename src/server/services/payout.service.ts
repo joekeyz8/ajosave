@@ -140,6 +140,12 @@ async function processCyclePayoutLocked(
     // can retry (the idempotency check above will short-circuit on retry).
     const txHash = await sendUsdcPayment(recipientStellarKey, totalPot);
 
+    if (!txHash || typeof txHash !== "string" || txHash.trim().length === 0) {
+      throw new Error(
+        `Stellar payment for circle ${circleId} cycle ${cycleNumber} returned an empty transaction hash`
+      );
+    }
+
     // ── 5. Persist the payout record ────────────────────────────────────────
     const payoutId = randomUUID();
     const paidAt = new Date();
@@ -159,6 +165,8 @@ async function processCyclePayoutLocked(
       await transaction(async (q) => {
         // INSERT with ON CONFLICT DO NOTHING provides a final DB-level guard
         // against duplicate rows (complementing the unique constraint).
+        // tx_hash is always written here so payout history can deep-link to
+        // the transaction on a Stellar block explorer (#588).
         await q(
           `INSERT INTO payouts
              (id, circle_id, recipient_member_id, cycle_number, amount_usdc, tx_hash, paid_at)
@@ -270,5 +278,32 @@ export async function getPayoutsByCircle(circleId: string): Promise<Payout[]> {
     amountUsdc: row.amount_usdc,
     txHash: row.tx_hash,
     paidAt: row.paid_at,
+  }));
+}
+
+/**
+ * Shape consumed by the PayoutHistory UI rows. `txHash` is exposed so the UI
+ * can build an environment-aware Stellar block explorer deep-link (#588).
+ */
+export interface PayoutHistoryRow {
+  id: string;
+  circleId: string;
+  recipientMemberId: string;
+  cycleNumber: number;
+  amountUsdc: string;
+  txHash: string;
+  paidAt: Date;
+}
+
+export async function getPayoutHistoryRows(circleId: string): Promise<PayoutHistoryRow[]> {
+  const payouts = await getPayoutsByCircle(circleId);
+  return payouts.map((p) => ({
+    id: p.id,
+    circleId: p.circleId,
+    recipientMemberId: p.recipientMemberId,
+    cycleNumber: p.cycleNumber,
+    amountUsdc: p.amountUsdc,
+    txHash: p.txHash,
+    paidAt: p.paidAt,
   }));
 }

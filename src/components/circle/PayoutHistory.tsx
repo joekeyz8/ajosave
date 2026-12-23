@@ -3,12 +3,9 @@
 import { useEffect, useState } from "react";
 import type { PayoutHistoryRow } from "@/server/services/payout.service";
 import { formatDate } from "@/lib/date-formatting";
+import { getStellarTxExplorerUrl } from "@/lib/stellar";
 import { useLocale } from "next-intl";
 import styles from "./PayoutHistory.module.css";
-
-const explorerNetwork =
-  process.env.NEXT_PUBLIC_STELLAR_NETWORK === "mainnet" ? "mainnet" : "testnet";
-const STELLAR_EXPLORER = `https://stellar.expert/explorer/${explorerNetwork}/tx`;
 
 interface Props {
   circleId: string;
@@ -73,15 +70,19 @@ export function PayoutHistory({ circleId, initialPayouts }: Props) {
               <td>{parseFloat(p.amountUsdc).toFixed(2)}</td>
               <td>{formatDate(new Date(p.paidAt), locale)}</td>
               <td>
-                <a
-                  href={`${STELLAR_EXPLORER}/${p.txHash}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={styles.txLink}
-                  title={p.txHash}
-                >
-                  {p.txHash.slice(0, 8)}…{p.txHash.slice(-6)}
-                </a>
+                {p.txHash ? (
+                  <a
+                    href={getStellarTxExplorerUrl(p.txHash)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={styles.txLink}
+                    title={p.txHash}
+                  >
+                    View on Stellar
+                  </a>
+                ) : (
+                  <span className={styles.txMissing}>—</span>
+                )}
               </td>
             </tr>
           ))}
