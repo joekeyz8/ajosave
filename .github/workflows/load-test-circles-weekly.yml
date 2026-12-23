@@ -1,0 +1,126 @@
+name: Weekly Circle Browse Load Test
+
+on:
+  schedule:
+    # Every Monday at 03:00 UTC
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'Base URL of the staging environment'
+        required: false
+        default: 'https://staging.example.com'
+      vus:
+        description: 'Maximum number of virtual users'
+        required: false
+        default: '200'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: load-test-circles-weekly
+  cancel-in-progress: false
+
+jobs:
+  load-test:
+    name: Circle browse load test (staging)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASE_URL: ${{ github.event.inputs.base_url || 'https://staging.example.com' }}
+      MAX_VUS: ${{ github.event.inputs.vus || '200' }}
+      P95_THRESHOLD_MS: '300'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Run circle browse k6 script
+        id: k6
+        continue-on-error: true
+        run: |
+          mkdir -p k6/results
+          k6 run \
+            --vus "${MAX_VUS}" \
+            --summary-export k6/results/circles-summary.json \
+            --out json=k6/results/circles-results.json \
+            -e BASE_URL="${BASE_URL}" \
+            -e MAX_VUS="${MAX_VUS}" \
+            -e P95_THRESHOLD_MS="${P95_THRESHOLD_MS}" \
+            k6/circles-browse.js
+
+      - name: Enforce p95 threshold and build summary
+        id: summary
+        if: always()
+        run: |
+          SUMMARY_FILE="k6/results/circles-summary.json"
+          if [ ! -f "$SUMMARY_FILE" ]; then
+            echo "::error::k6 summary file not found at $SUMMARY_FILE"
+            exit 1
+          fi
+
+          node - <<'EOF'
+          const fs = require('fs');
+          const summaryPath = 'k6/results/circles-summary.json';
+          const thresholdMs = Number(process.env.P95_THRESHOLD_MS || 300);
+          const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
+
+          const metrics = summary.metrics || {};
+          const httpReqDuration = metrics.http_req_duration || {};
+          const p95 = httpReqDuration['p(95)'];
+          const avg = httpReqDuration.avg;
+          const min = httpReqDuration.min;
+          const max = httpReqDuration.max;
+          const reqs = (metrics.http_reqs || {}).count;
+          const failed = (metrics.http_req_failed || {}).value;
+
+          const lines = [];
+          lines.push('## Circle Browse Load Test Results');
+          lines.push('');
+          lines.push(`- Target: \`${process.env.BASE_URL}\``);
+          lines.push(`- Max VUs: ${process.env.MAX_VUS}`);
+          lines.push(`- p95 threshold: ${thresholdMs} ms`);
+          lines.push('');
+          lines.push('| Metric | Value |');
+          lines.push('| --- | --- |');
+          lines.push(`| Requests | ${reqs ?? 'n/a'} |`);
+          lines.push(`| Failed request rate | ${failed ?? 'n/a'} |`);
+          lines.push(`| Avg duration (ms) | ${avg ?? 'n/a'} |`);
+          lines.push(`| Min duration (ms) | ${min ?? 'n/a'} |`);
+          lines.push(`| Max duration (ms) | ${max ?? 'n/a'} |`);
+          lines.push(`| p95 duration (ms) | ${p95 ?? 'n/a'} |`);
+          lines.push('');
+
+          const md = lines.join('\n');
+          fs.writeFileSync('k6/results/summary.md', md + '\n');
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + '\n');
+          }
+
+          if (typeof p95 !== 'number') {
+            console.error('::error::p95 metric missing from k6 summary');
+            process.exit(1);
+          }
+          if (p95 >= thresholdMs) {
+            console.error(`::error::p95 ${p95} ms exceeds threshold of ${thresholdMs} ms`);
+            process.exit(1);
+          }
+          console.log(`p95 ${p95} ms is within threshold of ${thresholdMs} ms`);
+          EOF
+
+      - name: Upload k6 results artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: circles-load-test-results
+          path: k6/results/
+          retention-days: 30
+
+      - name: Fail job if k6 run or threshold check failed
+        if: steps.k6.outcome == 'failure' || steps.summary.outcome == 'failure'
+        run: |
+          echo "::error::Circle browse load test failed (k6: ${{ steps.k6.outcome }}, threshold: ${{ steps.summary.outcome }})"
+          exit 1

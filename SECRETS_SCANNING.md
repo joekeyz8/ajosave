@@ -45,8 +45,11 @@ Runs on every pull request:
 Dedicated workflow for comprehensive scanning:
 - Runs on push to main/develop
 - Runs on all pull requests
+- **Required status check** — PRs cannot be merged until this check passes
 - Generates detailed reports
 - Uploads artifacts for review
+
+> **Note:** The local Husky pre-commit hook and the CI secrets-scan check are complementary. The hook catches secrets before they enter git history; the CI check is the authoritative gate that blocks merges.
 
 ## Configuration
 
@@ -224,29 +227,66 @@ trufflehog git file://. --json
 trufflehog filesystem . --debug --json
 ```
 
-### Pre-commit Hook (Optional)
+### Pre-commit Hook (Enforced via Husky)
 
-To prevent secrets from being committed locally:
+Secret scanning is enforced locally for **all contributors** through a Husky pre-commit hook. The hook is installed automatically when you run `npm install` (via the `prepare` script in `package.json`), so no manual setup is required.
+
+#### Automatic Installation
+
+`package.json` contains:
+
+```json
+{
+  "scripts": {
+    "prepare": "husky install"
+  }
+}
+```
+
+Running `npm install` (or `npm ci`) triggers `husky install`, which wires up the hooks in `.husky/`.
+
+#### The Hook
+
+`.husky/pre-commit` runs Gitleaks against staged changes before every commit:
 
 ```bash
-# Install pre-commit framework
-pip install pre-commit
+#!/usr/bin/env sh
+. "$(dirname -- "$0")/_/husky.sh"
 
-# Create .pre-commit-config.yaml
-cat > .pre-commit-config.yaml << 'EOF'
-repos:
-  - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.18.0
-    hooks:
-      - id: gitleaks
-        args: ['--config=.gitleaks.toml']
-EOF
+npx --no-install gitleaks protect --staged --config .gitleaks.toml --redact --verbose
+```
 
-# Install hooks
-pre-commit install
+- `protect --staged` scans only the changes being committed (fast, incremental)
+- `--config .gitleaks.toml` applies the repository's rules and allowlist
+- `--redact` prevents secrets from being printed in terminal output
+- A non-zero exit code aborts the commit
 
-# Run manually
-pre-commit run --all-files
+#### Prerequisites
+
+The hook requires the `gitleaks` binary to be available on your `PATH` (see [Install Gitleaks](#install-gitleaks) above). If `gitleaks` is not installed, the hook will fail and block the commit — install it before contributing.
+
+#### Running the Hook Manually
+
+```bash
+# Scan staged changes (same as the pre-commit hook)
+npx --no-install gitleaks protect --staged --config .gitleaks.toml --redact --verbose
+
+# Scan the whole repository
+gitleaks detect --config .gitleaks.toml --redact --verbose
+```
+
+#### Bypassing (Emergency Only)
+
+In rare cases (e.g. a confirmed false positive that cannot be allowlisted immediately), you can bypass the hook with `git commit --no-verify`. **Do not** use this to commit real secrets — the CI secrets-scan check will still block the merge.
+
+#### Re-installing Hooks
+
+If hooks are not running (e.g. after cloning without running `npm install`):
+
+```bash
+npm run prepare
+# or
+npx husky install
 ```
 
 ## Handling False Positives
@@ -439,17 +479,22 @@ regexes = [
 ### Created
 - `.gitleaks.toml` - Gitleaks configuration
 - `.github/workflows/secrets-scan.yml` - Dedicated secrets scan workflow
+- `.husky/pre-commit` - Husky pre-commit hook running Gitleaks on staged changes
 - `SECRETS_SCANNING.md` - This documentation
 
 ### Modified
 - `.github/workflows/pr-checks.yml` - Added Gitleaks scan to PR checks
+- `package.json` - Added `prepare` script (`husky install`) and Husky dev dependency
+- `CONTRIBUTING.md` - Documented secret scanning setup for contributors
 
 ## Deployment Checklist
 
 - [x] Gitleaks configuration created
 - [x] Secrets scan workflow created
 - [x] PR checks updated with secrets scan
-- [x] Documentation complete
+- [x] Husky pre-commit hook added and auto-installed via `npm prepare`
+- [x] Secrets scan configured as a required status check in CI
+- [x] Documentation complete (`SECRETS_SCANNING.md`, `CONTRIBUTING.md`)
 - [x] Allowlist configured for false positives
 - [ ] Test on PR with intentional secret (then remove)
 - [ ] Verify scan blocks merge

@@ -38,6 +38,67 @@ jobs:
         with:
           category: codeql-js
 
+  secrets-scan:
+    name: Secret Scanning (Gitleaks)
+    runs-on: ubuntu-latest
+    # Required status check: block merges when secrets are detected.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Gitleaks CLI
+        env:
+          GITLEAKS_VERSION: "8.18.4"
+        run: |
+          set -euo pipefail
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar -xz -C /usr/local/bin gitleaks
+          gitleaks version
+
+      - name: Run Gitleaks scan
+        run: |
+          set -euo pipefail
+          CONFIG_ARGS=()
+          if [ -f .gitleaks.toml ]; then
+            CONFIG_ARGS=(--config .gitleaks.toml)
+          fi
+          # Scan the full history on pushes/schedule; on PRs scan the commit range.
+          if [ "${{ github.event_name }}" = 'pull_request' ]; then
+            gitleaks detect \
+              --source . \
+              --log-opts "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" \
+              --report-format sarif \
+              --report-path gitleaks-results.sarif \
+              --redact \
+              --verbose \
+              "${CONFIG_ARGS[@]}"
+          else
+            gitleaks detect \
+              --source . \
+              --report-format sarif \
+              --report-path gitleaks-results.sarif \
+              --redact \
+              --verbose \
+              "${CONFIG_ARGS[@]}"
+          fi
+
+      - name: Upload Gitleaks scan results to GitHub Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: "gitleaks-results.sarif"
+          category: gitleaks
+
+      - name: Upload Gitleaks report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: gitleaks-results.sarif
+          if-no-files-found: ignore
+          retention-days: 30
+
   npm-audit:
     name: npm Dependency Audit
     runs-on: ubuntu-latest

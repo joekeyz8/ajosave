@@ -1,0 +1,144 @@
+name: E2E Contribution → Payout (Nightly)
+
+on:
+  schedule:
+    # Run nightly at 02:00 UTC against staging
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'Staging base URL to test against'
+        required: false
+        default: ''
+      members:
+        description: 'Number of circle members to simulate'
+        required: false
+        default: '3'
+
+concurrency:
+  group: e2e-contribution-payout-nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-contribution-payout:
+    name: Contribution → Payout E2E (staging)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      NODE_ENV: test
+      E2E_BASE_URL: ${{ github.event.inputs.base_url || vars.STAGING_BASE_URL }}
+      E2E_MEMBERS: ${{ github.event.inputs.members || '3' }}
+      # Paystack test mode
+      PAYSTACK_MODE: test
+      PAYSTACK_SECRET_KEY: ${{ secrets.PAYSTACK_TEST_SECRET_KEY }}
+      PAYSTACK_WEBHOOK_SECRET: ${{ secrets.PAYSTACK_TEST_WEBHOOK_SECRET }}
+      # Stellar testnet
+      STELLAR_NETWORK: testnet
+      STELLAR_HORIZON_URL: https://horizon-testnet.stellar.org
+      STELLAR_FRIENDBOT_URL: https://friendbot.stellar.org
+      STELLAR_ISSUER_SECRET: ${{ secrets.STELLAR_TESTNET_ISSUER_SECRET }}
+      STELLAR_DISTRIBUTOR_SECRET: ${{ secrets.STELLAR_TESTNET_DISTRIBUTOR_SECRET }}
+      # Cron trigger auth
+      CRON_TRIGGER_TOKEN: ${{ secrets.STAGING_CRON_TRIGGER_TOKEN }}
+      # Test database / API credentials for staging
+      STAGING_API_TOKEN: ${{ secrets.STAGING_API_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate required configuration
+        run: |
+          set -euo pipefail
+          missing=0
+          for var in E2E_BASE_URL PAYSTACK_SECRET_KEY STELLAR_ISSUER_SECRET STELLAR_DISTRIBUTOR_SECRET CRON_TRIGGER_TOKEN STAGING_API_TOKEN; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required configuration: ${var}"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "One or more required secrets/vars are not configured."
+            exit 1
+          fi
+
+      - name: Run contribution → payout E2E test
+        id: e2e
+        run: |
+          npx jest --config jest.e2e.config.js \
+            --runInBand \
+            --testPathPattern 'contribution-payout' \
+            --ci \
+            --reporters=default \
+            --reporters=jest-junit
+        env:
+          JEST_JUNIT_OUTPUT_DIR: ./reports
+          JEST_JUNIT_OUTPUT_NAME: e2e-contribution-payout.xml
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-contribution-payout-report
+          path: reports/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Send Slack failure alert
+        if: failure() && secrets.SLACK_WEBHOOK_URL != ''
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          PAYLOAD=$(cat <<EOF
+          {
+            "text": ":rotating_light: *Nightly E2E failed: contribution → payout*",
+            "blocks": [
+              {
+                "type": "section",
+                "text": {
+                  "type": "mrkdwn",
+                  "text": ":rotating_light: *Nightly E2E failed: contribution → payout*\n*Environment:* staging (Paystack test mode, Stellar testnet)\n*Run:* <${RUN_URL}|View workflow run>\n*Triggered by:* ${GITHUB_EVENT_NAME}"
+                }
+              }
+            ]
+          }
+          EOF
+          )
+          curl -sS -X POST -H 'Content-Type: application/json' \
+            --data "$PAYLOAD" "$SLACK_WEBHOOK_URL"
+
+      - name: Send email failure alert
+        if: failure() && secrets.SMTP_HOST != '' && secrets.ALERT_EMAIL_TO != ''
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: ${{ secrets.SMTP_HOST }}
+          server_port: ${{ secrets.SMTP_PORT || '587' }}
+          username: ${{ secrets.SMTP_USERNAME }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+          secure: ${{ secrets.SMTP_SECURE || 'false' }}
+          subject: "[E2E FAILURE] Nightly contribution → payout (${{ github.repository }})"
+          to: ${{ secrets.ALERT_EMAIL_TO }}
+          from: ${{ secrets.ALERT_EMAIL_FROM || 'ci-alerts@example.com' }}
+          body: |
+            The nightly E2E test for the contribution → payout flow failed.
+
+            Environment: staging (Paystack test mode, Stellar testnet)
+            Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            Triggered by: ${{ github.event_name }}
+
+            Please investigate the failing run and attached test report artifact.

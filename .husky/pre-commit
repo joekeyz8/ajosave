@@ -4,9 +4,10 @@
 # Block commits that contain secret patterns before they reach the remote.
 # False positives can be suppressed via .gitleaksignore.
 if command -v gitleaks >/dev/null 2>&1; then
-  gitleaks detect --no-git --redact --verbose
-  status=$?
-  if [ "$status" -ne 0 ]; then
+  # Scan only staged changes so the hook stays fast and relevant to the commit.
+  if gitleaks protect --staged --redact --verbose; then
+    :
+  else
     echo "gitleaks detected potential secrets. Commit blocked."
     echo "If this is a false positive, add it to .gitleaksignore."
     exit 1

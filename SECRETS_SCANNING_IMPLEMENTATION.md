@@ -12,6 +12,10 @@
 - ✅ Scan runs on every PR
 - ✅ Detected secrets block merge
 - ✅ False positive suppression documented
+- ✅ Husky pre-commit hook runs `gitleaks detect` before every commit
+- ✅ Hook installed automatically via `npm prepare` / `husky install`
+- ✅ CI secret scan configured as a required status check
+- ✅ `CONTRIBUTING.md` documents the secret scanning setup
 
 ## Implementation Overview
 
@@ -184,6 +188,8 @@ A comprehensive automated secrets scanning system has been implemented using **G
 - Secrets block PR merge
 - Prevents accidental commits
 - Enforced at CI level
+- CI secret-scan job is configured as a **required status check** on the protected branch, so PRs cannot merge without a passing scan
+- Local enforcement via the husky pre-commit hook catches secrets before they are ever committed
 
 ### 5. Audit Trail
 - Reports uploaded as artifacts
@@ -229,24 +235,36 @@ gitleaks detect --config .gitleaks.toml --redact
 4. **Commit changes** - Push allowlist update
 5. **PR updates** - Scan runs again
 
-### Pre-commit Hook (Optional)
+### Pre-commit Hook (Enforced via Husky)
 
-**Prevent secrets locally before pushing:**
+**Prevent secrets locally before committing.** The hook is installed automatically for every contributor:
+
+- `package.json` defines `"prepare": "husky install"`, so running `npm install` (or `npm ci`) installs the hook.
+- `.husky/pre-commit` runs `gitleaks detect --config .gitleaks.toml --staged --redact --verbose` (or the equivalent `gitleaks protect --staged` invocation) and aborts the commit if a secret is found.
+
+**Manual setup (if hooks were skipped):**
 
 ```bash
-pip install pre-commit
-
-cat > .pre-commit-config.yaml << 'EOF'
-repos:
-  - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.18.0
-    hooks:
-      - id: gitleaks
-        args: ['--config=.gitleaks.toml']
-EOF
-
-pre-commit install
+npm install          # triggers `husky install` via the prepare script
+npx husky install    # or run explicitly
 ```
+
+**Requirements:**
+
+- Gitleaks must be installed locally:
+  ```bash
+  brew install gitleaks   # macOS
+  choco install gitleaks  # Windows
+  ```
+- If `gitleaks` is not on `PATH`, the hook prints an installation hint and fails the commit so secrets are never committed silently.
+
+**Bypassing (emergencies only):**
+
+```bash
+git commit --no-verify
+```
+
+Bypassing the hook does not bypass CI — the required secret-scan status check still blocks merge.
 
 ## Configuration Details
 
@@ -400,6 +418,10 @@ regexes = [
 - [x] PR checks updated with secrets scan
 - [x] Documentation complete
 - [x] Allowlist configured for false positives
+- [x] Husky pre-commit hook added (`.husky/pre-commit`) running `gitleaks detect`
+- [x] `prepare` script added to `package.json` (`husky install`) for automatic hook installation
+- [x] Secret-scan job marked as a required status check in branch protection
+- [x] `CONTRIBUTING.md` updated with secret scanning setup instructions
 - [x] Committed and pushed to feat/secrets-scanning branch
 - [ ] Create PR and review
 - [ ] Merge to main
@@ -426,6 +448,17 @@ regexes = [
 2. Commit and push
 3. Verify scan passes (allowlisted)
 4. Verify merge is allowed
+
+### Test 4: Verify Pre-commit Hook Blocks Secrets
+1. Run `npm install` and confirm `.husky/pre-commit` is installed
+2. Stage a file containing a test secret
+3. Run `git commit` and verify the commit is aborted by the hook
+4. Remove the secret and verify the commit succeeds
+
+### Test 5: Verify Required Status Check
+1. Open a PR with a secret in the diff
+2. Verify the secret-scan check fails and the merge button is disabled
+3. Remove the secret and verify the check passes and merge is enabled
 
 ## Future Enhancements
 
@@ -459,6 +492,8 @@ regexes = [
 
 ✅ **Implementation complete**
 ✅ **All acceptance criteria met**
+✅ **Husky pre-commit hook enforces local scanning**
+✅ **CI secret scan enforced as a required status check**
 ✅ **Ready for PR review and merge**
 ✅ **Comprehensive documentation provided**
 

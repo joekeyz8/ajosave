@@ -5,6 +5,13 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
+    inputs:
+      update_snapshots:
+        description: 'Refresh visual baselines (runs Playwright with --update-snapshots)'
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: visual-${{ github.ref }}
@@ -21,12 +28,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - viewport: desktop
-            playwright_project: visual-desktop
-          - viewport: mobile
-            playwright_project: visual-mobile
-          - viewport: tablet
-            playwright_project: visual-tablet
+          - viewport: 320px
+            width: 320
+            playwright_project: visual-320
+          - viewport: 768px
+            width: 768
+            playwright_project: visual-768
+          - viewport: 1280px
+            width: 1280
+            playwright_project: visual-1280
 
     env:
       NEXT_PUBLIC_APP_URL: http://localhost:3000
@@ -68,17 +78,33 @@ jobs:
         run: npx wait-on http://localhost:3000 --timeout 30000
 
       - name: Run visual regression tests — ${{ matrix.viewport }}
-        run: npx playwright test --project=${{ matrix.playwright_project }}
+        run: |
+          npx playwright test --project=${{ matrix.playwright_project }} \
+            ${{ inputs.update_snapshots && '--update-snapshots' || '' }}
         env:
           PLAYWRIGHT_BASE_URL: http://localhost:3000
+          VISUAL_VIEWPORT_WIDTH: ${{ matrix.width }}
+          # Fail CI when the pixel diff exceeds 0.1% of the baseline image.
+          VISUAL_MAX_DIFF_PIXEL_RATIO: '0.001'
 
       - name: Upload diff report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: visual-regression-report-${{ matrix.viewport }}
-          path: playwright-report/
+          path: |
+            playwright-report/
+            test-results/
           retention-days: 30
+
+      - name: Upload updated snapshots
+        if: inputs.update_snapshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: updated-snapshots-${{ matrix.viewport }}
+          path: e2e/visual/**/*-snapshots/**
+          retention-days: 30
+          if-no-files-found: warn
 
       - name: Post failure comment on PR
         if: failure() && github.event_name == 'pull_request'
@@ -102,6 +128,8 @@ jobs:
                 '```bash',
                 `npm run test:visual:update -- --project=visual-${viewport}`,
                 '```',
+                'Or trigger the **Visual Regression Tests** workflow manually with `update_snapshots` enabled and download the `updated-snapshots-${viewport}` artifact.',
+                '',
                 'Commit the updated snapshots and push.',
               ].join('\n'),
             });
