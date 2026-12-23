@@ -50,6 +50,8 @@ export async function withPayoutLock<T>(
   const lockKey = `payout-lock:${circleId}`;
   const lockValue = `${Date.now()}-${Math.random()}`;
 
+  let lockAcquired = false;
+
   try {
     const client = await getRedisClient();
 
@@ -65,9 +67,38 @@ export async function withPayoutLock<T>(
       throw new PayoutLockError(circleId);
     }
 
+    lockAcquired = true;
+
     // Lock acquired — run the function
     return await fn();
+  } catch (err) {
+    // Fail closed: if Redis becomes unavailable mid-flight (connection error
+    // from getRedisClient/set), surface an error to the caller and alert.
+    // Never let the wrapped payout function run without a held lock.
+    if (!lockAcquired && !(err instanceof PayoutLockError)) {
+      const error = new Error(
+        `Redis is unavailable; cannot acquire distributed lock for payout: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      Sentry.captureException(error, {
+        level: "fatal",
+        contexts: {
+          payout: { circleId },
+        },
+        tags: {
+          issue: "financial-integrity",
+          type: "redis-unavailable-payout-lock",
+        },
+      });
+      throw error;
+    }
+    throw err;
   } finally {
+    if (!lockAcquired) {
+      // Nothing to release — lock was never acquired.
+      return;
+    }
     try {
       const client = await getRedisClient();
       // Release the lock only if we still own it (compare-and-delete pattern)

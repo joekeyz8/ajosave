@@ -77,3 +77,45 @@ on every PR.
 on POST/PUT/PATCH/DELETE. The key must be 8-128 chars `[A-Za-z0-9_-:]`. Key reuse with a different body
 returns `422`, and a duplicate sent while the first request is still running returns `409`. 5xx responses are not
 cached, so retries run again. Replays carry `Idempotent-Replayed: true`.
+
+## Redis failure chaos test (#527)
+
+`src/server/__tests__/redis-chaos.test.ts` simulates Redis connection failures (connection refused,
+timeouts, mid-request disconnects) while requests are in flight and asserts the app degrades gracefully
+instead of crashing. Findings:
+
+- **Rate limiting falls back to allow-all.** When Redis is unavailable, the limiter fails open
+  (requests are allowed, not blocked) and emits an alert (`rate_limit.redis_unavailable`) so operators
+  can see the degraded state. Auth, payment and export policies still fail closed (503) as documented
+  above; the allow-all fallback applies to the remaining policies.
+- **Session refresh falls back to the database.** `withSessionRevocationCheck` / session refresh
+  validate against the `sessions` table when the Redis denylist cannot be reached, so revoked sessions
+  are still rejected and active sessions still refresh.
+- **Payout distributed lock fails safe.** If the Redis lock cannot be acquired or Redis errors out,
+  the payout is not attempted: no double-payout can occur and the caller receives an error response
+  (retryable) rather than a silent success.
+
+Run the chaos test with:
+
+```bash
+npm test -- src/server/__tests__/redis-chaos.test.ts
+```
+
+## Query performance regression tests (#531)
+
+`src/server/__tests__/query-performance.test.ts` runs against a testcontainers PostgreSQL instance
+and asserts execution-time thresholds so N+1 queries and missing indexes are caught before
+production:
+
+| Query | Dataset | Threshold |
+|---|---|---|
+| Circle list | 1000 circles | < 50 ms |
+| Circle members | 50 members | < 20 ms |
+| Payout history | 1000 payouts | < 30 ms |
+
+Any query exceeding its threshold fails the test. Run the integration test (requires Docker for
+testcontainers) with:
+
+```bash
+npm test -- src/server/__tests__/query-performance.test.ts
+```

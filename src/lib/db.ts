@@ -156,6 +156,10 @@ export async function closePool(): Promise<void> {
     await backgroundPool.end().catch((err) => console.error("[db] Error closing background pool:", err));
     backgroundPool = null;
   }
+  if (replicaPool) {
+    await replicaPool.end().catch((err) => console.error("[db] Error closing replica pool:", err));
+    replicaPool = null;
+  }
   if (pool) {
     console.log("[db] Closing connection pool...");
     try {
@@ -166,6 +170,56 @@ export async function closePool(): Promise<void> {
       throw err;
     } finally {
       pool = null;
+    }
+  }
+}
+
+/**
+ * Test-only helper: tear down all pools and reset module-level state so the
+ * next call re-reads the environment (e.g. a testcontainers connection string).
+ * Not intended for production use.
+ */
+export async function resetPoolForTests(): Promise<void> {
+  await closePool();
+  replicaHealthy = true;
+  lastLagCheck = 0;
+}
+
+// ── Query timing hooks ──────────────────────────────────────────────────────
+// Optional observer invoked after every query with its duration in ms.
+// Used by performance regression tests; no-op in production unless registered.
+export type QueryTimingHook = (info: {
+  sql: string;
+  durationMs: number;
+  failed: boolean;
+  replica: boolean;
+}) => void;
+
+const timingHooks = new Set<QueryTimingHook>();
+
+/** Register a query timing hook. Returns an unsubscribe function. */
+export function onQueryTiming(hook: QueryTimingHook): () => void {
+  timingHooks.add(hook);
+  return () => timingHooks.delete(hook);
+}
+
+/** Remove all registered query timing hooks (test cleanup). */
+export function clearQueryTimingHooks(): void {
+  timingHooks.clear();
+}
+
+function notifyQueryTiming(
+  sql: string,
+  durationMs: number,
+  failed: boolean,
+  replica = false
+): void {
+  if (timingHooks.size === 0) return;
+  for (const hook of timingHooks) {
+    try {
+      hook({ sql, durationMs, failed, replica });
+    } catch (err) {
+      console.error("[db] Query timing hook failed:", err);
     }
   }
 }
@@ -215,10 +269,14 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
           { "db.system": "postgresql", "db.statement": redactSql(text) },
           () => getPool().query<T>(text, params)
         );
-        recordQuery(text, Date.now() - started);
+        const durationMs = Date.now() - started;
+        recordQuery(text, durationMs);
+        notifyQueryTiming(text, durationMs, false);
         return result;
       } catch (e) {
-        recordQuery(text, Date.now() - started, true);
+        const durationMs = Date.now() - started;
+        recordQuery(text, durationMs, true);
+        notifyQueryTiming(text, durationMs, true);
         throw e;
       }
     } catch (err) {
@@ -330,10 +388,14 @@ export async function readQuery<T extends QueryResultRow = QueryResultRow>(
       { "db.system": "postgresql", "db.statement": redactSql(text), "db.replica": true },
       () => replica.query<T>(text, params)
     );
-    recordQuery(text, Date.now() - started);
+    const durationMs = Date.now() - started;
+    recordQuery(text, durationMs);
+    notifyQueryTiming(text, durationMs, false, true);
     return result;
   } catch (err) {
-    recordQuery(text, Date.now() - started, true);
+    const durationMs = Date.now() - started;
+    recordQuery(text, durationMs, true);
+    notifyQueryTiming(text, durationMs, true, true);
     console.warn("[db] Replica query failed; retrying on primary:", err);
     return query<T>(text, params);
   }

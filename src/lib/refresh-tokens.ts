@@ -5,6 +5,21 @@ const REFRESH_TOKEN_TTL = 7 * 24 * 60 * 60; // 7 days in seconds
 const ACCESS_TOKEN_TTL = 15 * 60; // 15 minutes in seconds
 
 /**
+ * Refresh-token verification is intentionally database-backed and has no
+ * Redis dependency. During a Redis outage, session refresh must continue to
+ * work by validating tokens against the `refresh_tokens` table.
+ *
+ * Errors from the database are logged and rethrown so callers (and the chaos
+ * tests) can distinguish a DB failure from an invalid/expired token.
+ */
+function logRefreshTokenError(operation: string, error: unknown): void {
+  console.error(
+    `[refresh-tokens] ${operation} failed:`,
+    error instanceof Error ? error.message : error
+  );
+}
+
+/**
  * Generates a new refresh token and stores it in the database.
  * Returns the raw token (to be sent to client) and its hash (stored in DB).
  */
@@ -29,11 +44,17 @@ export async function generateRefreshToken(userId: string): Promise<string> {
 export async function verifyRefreshToken(token: string): Promise<string | null> {
   const tokenHash = createHash("sha256").update(token).digest("hex");
 
-  const result = await query<{ user_id: string; revoked_at: string | null }>(
-    `SELECT user_id, revoked_at FROM refresh_tokens
-     WHERE token_hash = $1 AND expires_at > NOW()`,
-    [tokenHash]
-  );
+  let result: { rows: Array<{ user_id: string; revoked_at: string | null }> };
+  try {
+    result = await query<{ user_id: string; revoked_at: string | null }>(
+      `SELECT user_id, revoked_at FROM refresh_tokens
+       WHERE token_hash = $1 AND expires_at > NOW()`,
+      [tokenHash]
+    );
+  } catch (error) {
+    logRefreshTokenError("verifyRefreshToken", error);
+    throw error;
+  }
 
   const tokenRecord = result.rows[0];
   if (!tokenRecord || tokenRecord.revoked_at) {
@@ -50,22 +71,32 @@ export async function verifyRefreshToken(token: string): Promise<string | null> 
 export async function revokeRefreshToken(token: string): Promise<void> {
   const tokenHash = createHash("sha256").update(token).digest("hex");
 
-  await query(
-    `UPDATE refresh_tokens SET revoked_at = NOW()
-     WHERE token_hash = $1`,
-    [tokenHash]
-  );
+  try {
+    await query(
+      `UPDATE refresh_tokens SET revoked_at = NOW()
+       WHERE token_hash = $1`,
+      [tokenHash]
+    );
+  } catch (error) {
+    logRefreshTokenError("revokeRefreshToken", error);
+    throw error;
+  }
 }
 
 /**
  * Revokes all refresh tokens for a user (used on logout).
  */
 export async function revokeAllUserTokens(userId: string): Promise<void> {
-  await query(
-    `UPDATE refresh_tokens SET revoked_at = NOW()
-     WHERE user_id = $1 AND revoked_at IS NULL`,
-    [userId]
-  );
+  try {
+    await query(
+      `UPDATE refresh_tokens SET revoked_at = NOW()
+       WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId]
+    );
+  } catch (error) {
+    logRefreshTokenError("revokeAllUserTokens", error);
+    throw error;
+  }
 }
 
 /**
@@ -73,11 +104,16 @@ export async function revokeAllUserTokens(userId: string): Promise<void> {
  * Should be run periodically via a cron job.
  */
 export async function cleanupExpiredTokens(): Promise<number> {
-  const result = await query<{ count: number }>(
-    `DELETE FROM refresh_tokens WHERE expires_at < NOW() RETURNING COUNT(*) as count`
-  );
+  try {
+    const result = await query<{ count: number }>(
+      `DELETE FROM refresh_tokens WHERE expires_at < NOW() RETURNING COUNT(*) as count`
+    );
 
-  return result.rows[0]?.count ?? 0;
+    return result.rows[0]?.count ?? 0;
+  } catch (error) {
+    logRefreshTokenError("cleanupExpiredTokens", error);
+    throw error;
+  }
 }
 
 /**
