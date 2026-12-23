@@ -59,6 +59,10 @@ npm install
 cp .env.example .env.local
 ```
 
+This section covers the minimum to get the web app running. For the full
+backend stack (Paystack webhooks via ngrok, Stellar testnet funding, schema
+loading), follow [BACKEND_LOCAL_SETUP.md](BACKEND_LOCAL_SETUP.md).
+
 Open `.env.local` and fill the minimum set (descriptions for every variable
 are in the file itself; full reference in
 [docs/environment-variables.md](environment-variables.md)):
