@@ -10,6 +10,7 @@ import logger from "@/lib/logger";
  *   member_defaulted   → mark member status = 'defaulted'
  *   circle_completed   → mark circle status = 'completed' + queue certificates
  *   member_joined      → stored for audit; no extra DB side-effect needed
+ *   MissedContribution → stored for audit; no extra DB side-effect needed
  *
  * Checkpoint: last_indexed_ledger stored in indexer_state per contract.
  */
@@ -157,6 +158,7 @@ export const AUDIT_TOPICS = new Set<string>([
   "missed_policy_updated",
   "member_suspended",
   "member_reinstated",
+  "MissedContribution",
 ]);
 
 async function reactToEvent(event: ContractEvent): Promise<void> {

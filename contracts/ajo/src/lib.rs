@@ -240,6 +240,19 @@ pub struct MemberState {
     pub missed_cycles: u32,
 }
 
+/// Payload of the `MissedContribution` event (issue #610).
+///
+/// Emitted whenever a member is marked as having missed a cycle, so off-chain
+/// indexers and members watching the contract directly can observe missed
+/// contributions without relying on the backend cron job.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MissedContribution {
+    pub member: Address,
+    pub cycle: u32,
+    pub missed_count: u32,
+}
+
 // ─── Contract ─────────────────────────────────────────────────────────────────
 
 #[contract]
@@ -417,7 +430,12 @@ impl AjoContract {
         if stats.suspended {
             panic!("member is suspended");
         }
-        if stats.last_cycle == current_cycle {
+        // Fuzz regression (run 46131477148): `last_cycle` is a monotonic
+        // marker of the most recent cycle paid. A member who paid a later
+        // cycle (e.g. after a storage migration or out-of-order state) must
+        // not be able to re-pay an earlier one, which would double-count
+        // contributions and corrupt the pot accounting.
+        if stats.last_cycle >= current_cycle {
             panic!("already contributed this cycle");
         }
 
@@ -576,7 +594,19 @@ impl AjoContract {
             }
         };
 
-        let recipient_idx = payout_order.get(current_cycle - 1).expect("invalid cycle");
+        // Fuzz regression (run 46131477148): `payout_order` entries are
+        // validated against `max_members` in `set_payout_order`, but a
+        // malformed/legacy order could still index past `members`, and
+        // `current_cycle - 1` must stay within the order's bounds. Guard both
+        // explicitly instead of panicking on an out-of-range index.
+        let order_idx = current_cycle.checked_sub(1).expect("invalid cycle");
+        if order_idx >= payout_order.len() {
+            panic!("payout order does not cover current cycle");
+        }
+        let recipient_idx = payout_order.get(order_idx).expect("invalid cycle");
+        if recipient_idx >= members.len() {
+            panic!("invalid member index");
+        }
         let recipient = members.get(recipient_idx).expect("invalid member index");
 
         let token: Address = env.storage().instance().get(&DataKey::Token).expect("not initialized");
@@ -1374,6 +1404,16 @@ impl AjoContract {
             (member.clone(), cycle, missed),
         );
 
+        // Issue #610: structured on-chain event for missed contributions.
+        env.events().publish(
+            (Symbol::new(env, "MissedContribution"),),
+            MissedContribution {
+                member: member.clone(),
+                cycle,
+                missed_count: missed,
+            },
+        );
+
         let max_missed: u32 = env
             .storage()
             .instance()
@@ -1829,6 +1869,40 @@ mod tests {
         assert!(
             found,
             "'member_joined' event schema changed: expected (member: Address, amount: i128)"
+        );
+    }
+
+    #[test]
+    fn test_missed_contribution_event_schema() {
+        use soroban_sdk::{testutils::Events, TryFromVal};
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let (_, members, _, _, client) = setup(&env);
+        for m in members.iter() { client.join(m); }
+
+        // Advance past cycle 1 so members[2] misses cycle 2.
+        env.ledger().with_mut(|l| l.timestamp = 86401);
+        client.payout();
+
+        client.contribute(&members.get(0).unwrap(), &100_000_000);
+        client.contribute(&members.get(1).unwrap(), &100_000_000);
+
+        env.ledger().with_mut(|l| l.timestamp = 172802);
+        client.payout();
+
+        let defaulter = members.get(2).unwrap();
+        let sym = Symbol::new(&env, "MissedContribution");
+        let found = env.events().all().iter().any(|(_, topics, data)| {
+            if topics.len() != 1 { return false; }
+            let Ok(t) = Symbol::try_from_val(&env, &topics.get(0).unwrap()) else { return false; };
+            if t != sym { return false; }
+            let Ok(ev) = MissedContribution::try_from_val(&env, data) else { return false; };
+            ev.member == defaulter && ev.cycle == 2 && ev.missed_count == 1
+        });
+        assert!(
+            found,
+            "'MissedContribution' event schema changed: expected (member: Address, cycle: u32, missed_count: u32)"
         );
     }
 

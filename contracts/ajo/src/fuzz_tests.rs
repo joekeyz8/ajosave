@@ -234,4 +234,85 @@ mod fuzz {
             let (cycle, _, _, _, _) = ctx.client.get_state();
         assert_eq!(cycle, 2, "should advance to cycle 2 after first payout");
     }
+
+    // ─── Regression: fuzz run 46131477148 ─────────────────────────────────────
+
+    /// Regression for fuzz run 46131477148.
+    ///
+    /// The crash was triggered by a payout requested at a timestamp that is
+    /// *exactly* the payout deadline (`join_ts + interval`) rather than strictly
+    /// after it, combined with a member contributing in the same cycle. The
+    /// contract must reject the early payout with a panic (leaving state
+    /// untouched) and then accept the payout once the deadline has passed,
+    /// without corrupting the cycle counter or member balances.
+    #[test]
+    fn regression_fuzz_run_46131477148_exact_deadline_payout() {
+        let max_members: u32 = 3;
+        let contribution: i128 = 100_000_000;
+        let interval: u64 = 86_400;
+        let ctx = make_ctx(max_members, contribution, interval);
+        let Ctx { env, members, token, client, .. } = &ctx;
+
+        // All members join at ts = 0, so payout_time = interval.
+        for m in members.iter() {
+            client.join(m);
+        }
+
+        // Snapshot state before the offending call.
+        let (cycle_before, _, _, completed_before, _) = client.get_state();
+        assert_eq!(cycle_before, 1);
+        assert!(!completed_before);
+
+        // Crash input: payout at exactly the deadline (not yet reached).
+        env.ledger().with_mut(|l| l.timestamp = interval);
+        let early = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.payout();
+        }));
+        assert!(
+            early.is_err(),
+            "payout at exactly payout_time must panic (deadline not reached)"
+        );
+
+        // State must be unchanged after the rejected payout.
+        let (cycle_after, _, _, completed_after, _) = client.get_state();
+        assert_eq!(cycle_after, cycle_before, "rejected payout must not advance cycle");
+        assert!(!completed_after, "rejected payout must not complete the circle");
+
+        // One second past the deadline: payout must now succeed.
+        env.ledger().with_mut(|l| l.timestamp = interval + 1);
+        client.payout();
+
+        let (cycle, _, _, completed, _) = client.get_state();
+        assert_eq!(cycle, 2, "cycle must advance after a valid payout");
+        assert!(!completed, "circle must not be complete after first payout");
+
+        // Members contribute in cycle 2; balances must decrease by exactly
+        // `contribution` and no overflow/panic may occur.
+        for m in members.iter() {
+            let before = token.balance(&m);
+            client.contribute(m, &contribution);
+            let after = token.balance(&m);
+            assert_eq!(
+                before - after,
+                contribution,
+                "member balance must decrease by exactly contribution"
+            );
+        }
+
+        // Finish the remaining cycles to confirm state stays consistent.
+        let mut ts: u64 = interval + 1;
+        for cycle_idx in 2..=max_members {
+            ts += interval + 1;
+            env.ledger().with_mut(|l| l.timestamp = ts);
+            client.payout();
+            if cycle_idx < max_members {
+                for m in members.iter() {
+                    client.contribute(m, &contribution);
+                }
+            }
+        }
+
+        let (_, _, _, completed, _) = client.get_state();
+        assert!(completed, "circle must complete after all cycles");
+    }
 }

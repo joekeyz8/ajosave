@@ -55,11 +55,22 @@
   min-width: 0;
 }
 
-/* Respect the user's motion preference (issue #401).
-   Skip the fill animation entirely — render at the final value instantly. */
+/* Respect the user's motion preference (issue #401, #609).
+   Skip the fill animation entirely — render at the final value instantly —
+   and disable step-dot transitions and pulse-like effects. */
 @media (prefers-reduced-motion: reduce) {
   .fill {
     transition: none;
+  }
+
+  .stepDot {
+    transition: none;
+    animation: none;
+  }
+
+  .stepDot.dotCurrent {
+    animation: none;
+    box-shadow: none;
   }
 }
 
