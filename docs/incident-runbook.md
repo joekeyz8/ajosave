@@ -162,7 +162,176 @@ See `docs/transactional-outbox.md` for the retry and dead-letter policy.
   check whether the `PAYSTACK_SECRET_KEY` in production is still valid
   (keys are rotated — see `docs/SECRET_ROTATION.md`).
 
+### Paystack reconciliation failure
+
+**What this is.** The reconciliation jobs compare our `contributions` rows
+against Paystack's records and flag anything that doesn't line up. When a
+run fails (job crash, Paystack API errors, or discrepancies it can't
+auto-resolve), some payments are left in an **unknown state**: the user may
+have been charged but our row is still `pending`, or our row says `paid`
+with no matching settlement. Treat this as **SEV1** if any user has been
+charged without a recorded contribution, or **SEV2** if the job failed but
+no money is unaccounted for.
+
+**Detect**
+
+- Reconciliation job logs / alerts: `reconcile()` in
+  `src/lib/reconciliation.ts` logs each discrepancy it finds and the job
+  exits non-zero when unresolved discrepancies remain. Search logs for
+  `reconciliation` and the discrepancy kinds below.
+- Sentry: errors from `reconcile()` or `reconcileKycStatuses()`
+  (`src/lib/kyc-reconciliation.ts`), or Paystack 4xx/5xx responses during a
+  run.
+- Discrepancy warnings emitted by `reconcile()` — the kinds are:
+  - `missing_reference` — we have a contribution with a Paystack reference
+    that Paystack has no record of.
+  - `missing_settlement` — Paystack shows a successful charge but we have
+    no settled/paid contribution for it.
+  - `amount_mismatch` — the amount Paystack charged differs from our
+    recorded amount (watch for kobo/naira unit mix-ups).
+  - `status_mismatch` — Paystack says success/failed but our row says the
+    opposite.
+  - `orphan_settlement` — a Paystack settlement with no matching
+    contribution row at all.
+  - `duplicate_reference` — the same Paystack reference appears on more
+    than one contribution row.
+- KYC side: `reconcileKycStatuses()` flags users whose KYC status differs
+  from Paystack's (e.g. verified with Paystack but still `pending` here).
+  These don't move money but block payouts — handle them in the same pass.
+- User/support reports of "I was debited but my contribution isn't
+  showing" are the clearest signal of an unknown-state payment.
+
+**First 10 minutes**
+
+1. Acknowledge the alert and confirm the job actually failed (not a
+   transient Paystack blip):
+   ```bash
+   # recent reconciliation runs and their exit status
+   gh run list --workflow=reconciliation.yml --limit 5
+   # or, if the job runs in-app, grep the app logs
+   grep -E "reconciliation|missing_settlement|orphan_settlement" <app-logs> | tail -50
+   ```
+2. Check `https://status.paystack.com` and confirm the
+   `PAYSTACK_SECRET_KEY` in production is still valid (see
+   `docs/SECRET_ROTATION.md`) — an invalid/rotated key makes every
+   verification fail and looks like mass `missing_reference`.
+3. **Do not re-run the job blindly** and do not manually mark contributions
+   as paid until you've listed the affected rows (below). Re-running is
+   safe (it's idempotent) but you want the discrepancy list captured first
+   for the finance team.
+
+**Manual reconciliation steps**
+
+1. **List the affected contributions.** Replace the window with the period
+   the failed run covered:
+   ```sql
+   -- contributions stuck pending with a Paystack reference in the window
+   SELECT id, user_id, circle_id, amount, status, paystack_reference,
+          created_at, updated_at
+   FROM contributions
+   WHERE status = 'pending'
+     AND paystack_reference IS NOT NULL
+     AND created_at >= now() - interval '24 hours'
+   ORDER BY created_at;
+
+   -- duplicate references (duplicate_reference)
+   SELECT paystack_reference, count(*) AS n
+   FROM contributions
+   WHERE paystack_reference IS NOT NULL
+   GROUP BY paystack_reference
+   HAVING count(*) > 1;
+
+   -- paid rows with no settlement recorded (missing_settlement)
+   SELECT c.id, c.paystack_reference, c.amount, c.status
+   FROM contributions c
+   LEFT JOIN paystack_settlements s
+     ON s.reference = c.paystack_reference
+   WHERE c.status = 'paid' AND s.id IS NULL;
+   ```
+   (Table/column names above match the schema used by
+   `src/lib/reconciliation.ts`; adjust if the schema has drifted.)
+
+2. **Verify each reference against Paystack** using the transaction verify
+   endpoint, one reference at a time:
+   ```bash
+   curl -s -H "Authorization: Bearer $PAYSTACK_SECRET_KEY" \
+     "https://api.paystack.co/transaction/verify/<reference>" | jq \
+     '{status: .data.status, amount: .data.amount, reference: .data.reference, paid_at: .data.paid_at}'
+   ```
+   Compare `amount` (in kobo) and `status` against our row to classify the
+   discrepancy:
+   - Paystack `success`, we're `pending` → `missing_settlement` /
+     `status_mismatch`: safe to mark paid once verified.
+   - Paystack `failed`/`abandoned`, we're `paid` → `status_mismatch`:
+     escalate to finance before reversing.
+   - Amount differs → `amount_mismatch`: **do not auto-fix**, escalate.
+   - No Paystack record → `missing_reference`: check for a typo'd or
+     reused reference; escalate if the user says they were debited.
+   - No matching row → `orphan_settlement`: escalate to finance.
+
+3. **Apply fixes only for the unambiguous cases** (Paystack `success` +
+   matching amount + our row `pending`). Prefer re-running the
+   reconciliation job with the fix path enabled over hand-editing rows; if
+   you must update directly, do it in a transaction and record the
+   reference and operator in the audit log. Never delete contribution rows.
+
+4. **KYC mismatches:** run `reconcileKycStatuses()` (or re-trigger the KYC
+   reconciliation job) once Paystack is healthy; confirm no users remain
+   with a Paystack-verified status that is still `pending` locally.
+
+5. **Confirm clean:** re-run reconciliation and verify it exits 0 with no
+   remaining discrepancies, and that the dead-letter/outbox counts are 0
+   (see `docs/transactional-outbox.md`).
+
+**Escalation path**
+
+- **On-call engineer** — owns the incident, runs the queries above, and
+  decides SEV1 vs SEV2.
+- **Finance team** — must be looped in for any `amount_mismatch`,
+  `orphan_settlement`, `duplicate_reference`, or any case where a user was
+  debited without a recorded contribution. Finance approves any reversal
+  or manual credit; engineering does not reverse money unilaterally.
+- **Paystack support** (`support@paystack.com`, or the dashboard support
+  chat) — escalate when the verify endpoint disagrees with the dashboard,
+  when settlements are missing on their side, or when a reference can't be
+  found. Include the reference(s), amount, timestamp, and our merchant
+  account.
+- Post updates in the incident Slack channel every 30 minutes for SEV1.
+
+**Communicating to affected users**
+
+Notify only users whose payment was in an unknown state, once finance has
+confirmed the resolution. Use the support email / in-app notification
+channel; do not include internal reference IDs beyond the user's own
+transaction reference.
+
+- While investigating (if the delay is visible):
+  > We're aware some recent Paystack payments aren't showing up on your
+  > account yet. Your money is safe — we're reconciling these with
+  > Paystack and will update your contribution automatically. No action is
+  > needed from you.
+
+- After resolution (payment confirmed):
+  > Your payment (reference `<reference>`) has been confirmed and your
+  > contribution is now recorded. Sorry for the delay.
+
+- After resolution (payment could not be confirmed / refund due):
+  > We couldn't confirm your payment (reference `<reference>`) with
+  > Paystack. Our finance team is processing a refund/reversal and will
+  > contact you within 2 business days. You will not be charged twice.
+
+**Dry-run with the finance team**
+
+This runbook is exercised in a dry-run with the finance team before it is
+considered current: run the queries above against a staging/read-replica
+dataset, walk through one synthetic discrepancy of each kind
+(`missing_reference`, `missing_settlement`, `amount_mismatch`,
+`status_mismatch`, `orphan_settlement`, `duplicate_reference`), and
+confirm the escalation and user-communication steps with finance. Record
+the date and any changes to the queries in the postmortem.
+
 ### Backup restore drill failed
+=======
 
 - Not a live incident, but fix same-day: rerun
   `gh workflow run restore-drill.yml`, and if it fails again, follow
