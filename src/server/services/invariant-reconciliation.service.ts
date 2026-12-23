@@ -26,7 +26,7 @@ export async function reconcileContractInvariants(): Promise<void> {
 async function _reconcileContractInvariants(): Promise<void> {
   const { rows: circles } = await query<{ id: string; contractId: string }>(
     `SELECT id, contract_id AS "contractId" FROM circles
-     WHERE status = 'active' AND contract_id IS NOT NULL`
+     WHERE status = 'active' AND deleted_at IS NULL AND contract_id IS NOT NULL`
   );
 
   for (const circle of circles) {

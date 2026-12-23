@@ -527,25 +527,7 @@ export async function deleteCircle(circleId: string, requesterId: string): Promi
 
     const now = new Date();
 
-    // Soft-delete the circle itself.
-    await q(
-      `UPDATE circles SET deleted_at = $1, updated_at = $1 WHERE id = $2`,
-      [now, circleId]
-    );
-
-    // Cascade: soft-delete all member rows for this circle.
-    await q(
-      `UPDATE members SET deleted_at = $1, updated_at = $1
-       WHERE circle_id = $2 AND deleted_at IS NULL`,
-      [now, circleId]
-    );
-
-    // Cascade: soft-delete all contribution rows for this circle.
-    await q(
-      `UPDATE contributions SET deleted_at = $1, updated_at = $1
-       WHERE circle_id = $2 AND deleted_at IS NULL`,
-      [now, circleId]
-    );
+    await softDeleteCircleRows(q, circleId, now);
 
     return {
       id: row.id,
@@ -571,27 +553,151 @@ export async function deleteCircle(circleId: string, requesterId: string): Promi
   });
 }
 
+/** Days a soft-deleted circle can be restored before the purge cron removes it. */
+export const CIRCLE_RESTORE_WINDOW_DAYS = 30;
+
+function restoreWindowCutoff(days: number): Date {
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - days);
+  return cutoff;
+}
+
+/** Stamps deleted_at on the circle and its member and contribution rows. */
+async function softDeleteCircleRows(
+  q: typeof query,
+  circleId: string,
+  now: Date
+): Promise<void> {
+  await q(
+    `UPDATE circles SET deleted_at = $1, updated_at = $1 WHERE id = $2`,
+    [now, circleId]
+  );
+  await q(
+    `UPDATE members SET deleted_at = $1, updated_at = $1
+     WHERE circle_id = $2 AND deleted_at IS NULL`,
+    [now, circleId]
+  );
+  await q(
+    `UPDATE contributions SET deleted_at = $1, updated_at = $1
+     WHERE circle_id = $2 AND deleted_at IS NULL`,
+    [now, circleId]
+  );
+}
+
 /**
- * Hard-delete circles whose deleted_at timestamp is older than the given
- * retention window (default: 90 days). Intended to be called from a scheduled
- * cron job.
+ * Admin soft-delete: no creator check (the admin API layer enforces the role).
+ * Applies the same cascade as deleteCircle. The reason is recorded by the
+ * caller in the audit log.
+ */
+export async function adminSoftDeleteCircle(
+  circleId: string
+): Promise<{ id: string; name: string; deletedAt: Date }> {
+  return await transaction(async (q) => {
+    const { rows } = await q<{ id: string; name: string; deleted_at: Date | null }>(
+      `SELECT id, name, deleted_at FROM circles WHERE id = $1 FOR UPDATE`,
+      [circleId]
+    );
+    const row = rows[0];
+    if (!row) throw new Error("Circle not found");
+    if (row.deleted_at !== null) throw new Error("Circle is already deleted");
+
+    const now = new Date();
+    await softDeleteCircleRows(q, circleId, now);
+
+    return { id: row.id, name: row.name, deletedAt: now };
+  });
+}
+
+/**
+ * Restores a soft-deleted circle within CIRCLE_RESTORE_WINDOW_DAYS.
  *
- * Returns the number of circles permanently removed.
+ * Only member and contribution rows stamped by the same delete cascade are
+ * restored (matched on the circle's deleted_at). Rows removed independently
+ * before the circle was deleted keep their own deleted_at.
+ */
+export async function restoreCircle(
+  circleId: string
+): Promise<{ id: string; name: string }> {
+  return await transaction(async (q) => {
+    const { rows } = await q<{ id: string; name: string; deleted_at: Date | null }>(
+      `SELECT id, name, deleted_at FROM circles WHERE id = $1 FOR UPDATE`,
+      [circleId]
+    );
+    const row = rows[0];
+    if (!row) throw new Error("Circle not found");
+    if (row.deleted_at === null) throw new Error("Circle is not deleted");
+    if (row.deleted_at < restoreWindowCutoff(CIRCLE_RESTORE_WINDOW_DAYS)) {
+      throw new Error("Restore window has expired");
+    }
+
+    const now = new Date();
+    // Child rows first: they match the circle's deleted_at before it is cleared.
+    await q(
+      `UPDATE members SET deleted_at = NULL, updated_at = $2
+       WHERE circle_id = $1
+         AND deleted_at = (SELECT deleted_at FROM circles WHERE id = $1)`,
+      [circleId, now]
+    );
+    await q(
+      `UPDATE contributions SET deleted_at = NULL, updated_at = $2
+       WHERE circle_id = $1
+         AND deleted_at = (SELECT deleted_at FROM circles WHERE id = $1)`,
+      [circleId, now]
+    );
+    await q(
+      `UPDATE circles SET deleted_at = NULL, updated_at = $2 WHERE id = $1`,
+      [circleId, now]
+    );
+
+    return { id: row.id, name: row.name };
+  });
+}
+
+export interface PurgedCircle {
+  id: string;
+  name: string;
+  /** User IDs of everyone who was a member, so they can be notified. */
+  memberUserIds: string[];
+}
+
+/**
+ * Hard-delete circles whose deleted_at is older than the restore window
+ * (default: CIRCLE_RESTORE_WINDOW_DAYS). Intended to be called from a
+ * scheduled cron job.
+ *
+ * Returns the circles that were removed, with member user IDs captured before
+ * the cascade so the caller can notify them. Notify only after this returns.
  */
 export async function hardDeleteExpiredCircles(
-  retentionDays = 90
-): Promise<number> {
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - retentionDays);
+  retentionDays = CIRCLE_RESTORE_WINDOW_DAYS
+): Promise<PurgedCircle[]> {
+  const cutoff = restoreWindowCutoff(retentionDays);
 
-  const result = await query<{ id: string }>(
-    `DELETE FROM circles
-     WHERE deleted_at IS NOT NULL AND deleted_at < $1
-     RETURNING id`,
-    [cutoff]
-  );
+  return await transaction(async (q) => {
+    const { rows: expired } = await q<{ id: string; name: string; member_user_ids: string[] }>(
+      `SELECT c.id, c.name,
+              COALESCE(array_agg(DISTINCT m.user_id::text) FILTER (WHERE m.user_id IS NOT NULL), '{}') AS member_user_ids
+       FROM circles c
+       LEFT JOIN members m ON m.circle_id = c.id
+       WHERE c.deleted_at IS NOT NULL AND c.deleted_at < $1
+       GROUP BY c.id, c.name`,
+      [cutoff]
+    );
+    if (expired.length === 0) return [];
 
-  return result.rowCount ?? 0;
+    // Re-check the predicate on DELETE: a circle restored after the SELECT is kept.
+    const { rows: deleted } = await q<{ id: string }>(
+      `DELETE FROM circles
+       WHERE id = ANY($1) AND deleted_at IS NOT NULL AND deleted_at < $2
+       RETURNING id`,
+      [expired.map((r) => r.id), cutoff]
+    );
+    const deletedIds = new Set(deleted.map((r) => r.id));
+
+    return expired
+      .filter((r) => deletedIds.has(r.id))
+      .map((r) => ({ id: r.id, name: r.name, memberUserIds: r.member_user_ids }));
+  });
 }
 
 function computeNextPayoutDate(frequency: Circle["cycleFrequency"]): Date {

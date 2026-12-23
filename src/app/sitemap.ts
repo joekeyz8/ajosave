@@ -5,7 +5,7 @@ const BASE_URL = "https://www.ajosave.app";
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const { rows } = await query<{ id: string; updated_at: string }>(
-    `SELECT id, updated_at FROM circles WHERE circle_type = 'public' AND status = 'open' ORDER BY created_at DESC`
+    `SELECT id, updated_at FROM circles WHERE circle_type = 'public' AND status = 'open' AND deleted_at IS NULL ORDER BY created_at DESC`
   );
 
   const circleUrls: MetadataRoute.Sitemap = rows.map((circle) => ({
