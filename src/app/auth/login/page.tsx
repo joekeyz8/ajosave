@@ -4,6 +4,7 @@
 export const dynamic = "force-dynamic";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
 import { Input } from "@/components/ui/Input";
@@ -161,6 +162,17 @@ export default function LoginPage() {
               <Button type="submit" fullWidth loading={loading}>
                 Send Code
               </Button>
+              <p className={styles.consent} id="login-consent">
+                By continuing, you agree to our{" "}
+                <Link href="/terms" className={styles.consentLink}>
+                  Terms of Service
+                </Link>{" "}
+                and{" "}
+                <Link href="/privacy" className={styles.consentLink}>
+                  Privacy Policy
+                </Link>
+                .
+              </p>
             </form>
           ) : step === "otp" ? (
             <form
@@ -201,6 +213,17 @@ export default function LoginPage() {
               >
                 Change number
               </button>
+              <p className={styles.consent} id="login-consent">
+                By continuing, you agree to our{" "}
+                <Link href="/terms" className={styles.consentLink}>
+                  Terms of Service
+                </Link>{" "}
+                and{" "}
+                <Link href="/privacy" className={styles.consentLink}>
+                  Privacy Policy
+                </Link>
+                .
+              </p>
             </form>
           ) : (
             <form

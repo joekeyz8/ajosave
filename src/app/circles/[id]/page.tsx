@@ -212,7 +212,17 @@ export default async function CircleDetailPage({ params }: Props) {
 
         <div className={styles.grid}>
           <div className="card" style={{ gridColumn: "1 / -1" }}>
-            <h2 className={styles.sectionTitle}>Payout History</h2>
+            <div className={styles.sectionHeader}>
+              <h2 className={styles.sectionTitle}>Payout History</h2>
+              <a
+                href="/docs/payout-randomization"
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.helpLink}
+              >
+                How is payout order decided?
+              </a>
+            </div>
             <SectionErrorBoundary section="Payout History">
               <PayoutHistory circleId={circle.id} initialPayouts={payoutHistory} />
             </SectionErrorBoundary>

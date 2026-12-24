@@ -54,6 +54,8 @@ export function Footer() {
           <div className={styles.section}>
             <h4 className={styles.title}>Legal</h4>
             <ul className={styles.links}>
+              <li><Link href="/privacy" className={styles.link}>Privacy Policy</Link></li>
+              <li><Link href="/terms" className={styles.link}>Terms of Service</Link></li>
               <li>
                 <a
                   href="https://github.com/JosephOnuh/ajosave/blob/main/LICENSE"
