@@ -79,12 +79,25 @@ and re-applies them, so a broken `down` fails the build.
 
 ## Writing a New Migration
 
+This section is the contributor guide for authoring migrations. Read it before opening a PR that touches `migrations/`.
+
+### 1. File naming
+
+Always create migrations with the generator so the timestamp prefix is correct:
+
 ```bash
-npm run migrate:create -- --name describe-your-change
-# → migrations/<timestamp>_describe-your-change.ts
+npm run migrate:create -- --name add-users-kyc-column
+# → migrations/<timestamp>_add-users-kyc-column.ts
 ```
 
-Every migration file must export both `up` and `down`:
+Conventions:
+- **Timestamp prefix** (`<timestamp>_`) is generated for you and determines apply order. Never hand-edit or reorder it.
+- **Descriptive kebab-case name** after the underscore, e.g. `add-users-kyc-column`, `backfill-order-totals`, `drop-legacy-sessions`. Describe the change, not the ticket number.
+- One migration per logical change. If a change needs several steps (e.g. drop a column safely — see pitfalls), use separate migrations with sequential timestamps.
+
+### 2. `up` / `down` structure
+
+Every migration file must export both `up` and `down`. A complete example:
 
 ```ts
 import { MigrationBuilder } from "node-pg-migrate";
@@ -93,17 +106,96 @@ export async function up(pgm: MigrationBuilder): Promise<void> {
   pgm.addColumn("users", {
     kyc_verified: { type: "boolean", notNull: true, default: false },
   });
+  pgm.createIndex("users", "kyc_verified", { name: "idx_users_kyc_verified" });
 }
 
 export async function down(pgm: MigrationBuilder): Promise<void> {
+  pgm.dropIndex("users", "kyc_verified", { name: "idx_users_kyc_verified" });
   pgm.dropColumn("users", "kyc_verified");
 }
 ```
 
 Rules:
 - Always implement `down` — CI validates it on every PR.
+- `down` must be the exact inverse of `up` (drop what you created, recreate what you dropped, including indexes and constraints).
 - Never edit an already-applied migration; create a new one instead.
 - Keep migrations small and focused on one change.
+- Prefer `pgm.*` helpers over raw `pgm.sql(...)`; when raw SQL is unavoidable, make sure `down` reverses it too.
+
+### 3. Testing migrations locally against a real database
+
+Unit tests cannot catch locking or SQL errors — always test against a real PostgreSQL instance (see [docs/LOCAL_DATABASE.md](./LOCAL_DATABASE.md) for starting one).
+
+```bash
+# 1. Apply all pending migrations (including yours)
+npm run migrate
+
+# 2. Roll back your migration
+npm run migrate:down
+
+# 3. Re-apply it — proves up/down/up is idempotent
+npm run migrate
+
+# 4. Verify the schema with psql
+psql "$DATABASE_URL" -c "\d users"
+psql "$DATABASE_URL" -c "SELECT id, name, run_on FROM pgmigrations ORDER BY run_on DESC LIMIT 5;"
+```
+
+For data migrations, also seed a small amount of representative data before running `up`, and check the resulting rows with `psql` after both `up` and `down`. The CI `migration-tests` job applies all migrations, rolls back the last 3 and re-applies them, so a broken `down` fails the build.
+
+### 4. Data migrations (copy, transform, backfill) with zero downtime
+
+Schema changes are usually instant; data changes are not. On a live table, follow the **expand → migrate → contract** pattern so old and new application versions can run side by side:
+
+1. **Expand** — add the new column/table as nullable (or with a default), deploy the app that writes to both old and new.
+2. **Backfill** — copy and transform existing rows in **small batches** so you never hold a long transaction or lock the table:
+
+   ```ts
+   export async function up(pgm: MigrationBuilder): Promise<void> {
+     pgm.addColumn("orders", { total_cents: { type: "integer" } });
+
+     // Backfill in batches of 1000 to avoid long-running transactions
+     pgm.sql(`
+       DO $$
+       DECLARE
+         batch_size int := 1000;
+         rows_updated int;
+       BEGIN
+         LOOP
+           UPDATE orders
+              SET total_cents = ROUND(total * 100)
+            WHERE total_cents IS NULL
+              AND id IN (
+                SELECT id FROM orders WHERE total_cents IS NULL LIMIT batch_size
+              );
+           GET DIAGNOSTICS rows_updated = ROW_COUNT;
+           EXIT WHEN rows_updated = 0;
+           COMMIT;
+         END LOOP;
+       END $$;
+     `);
+   }
+   ```
+
+   - **Copy**: duplicate data into the new structure without removing the old.
+   - **Transform**: convert values (units, formats, encodings) in the same batched pass.
+   - **Backfill**: fill `NULL`s in batches; never `UPDATE` the whole table in one statement.
+   - Keep each batch small (hundreds to a few thousand rows) and commit between batches.
+3. **Verify** — compare counts/checksums between old and new columns before switching reads.
+4. **Contract** — once the app only reads the new column, add constraints (`NOT NULL`, indexes) and drop the old column in a **later** migration.
+
+### 5. Common pitfalls
+
+- **Table/row locking**: `ALTER TABLE`, `CREATE INDEX` (without `CONCURRENTLY`), and bulk `UPDATE`s take locks that block reads/writes. Use `CREATE INDEX CONCURRENTLY` (outside a transaction) on large tables, and batch data updates.
+- **Adding `NOT NULL` columns without a default**: fails on non-empty tables or rewrites the whole table. Add the column nullable (or with a default), backfill, then set `NOT NULL` in a follow-up migration.
+- **Dropping columns in one step**: breaks running application versions. Stop writing to the column, deploy, then drop it in a later migration. Same for renaming — add new, backfill, switch reads, drop old.
+- **Long-running transactions**: a single migration that updates millions of rows holds locks and bloats WAL. Split into batched migrations or use the loop above.
+- **Changing column types**: `ALTER COLUMN ... TYPE` rewrites the table and blocks writes. Prefer adding a new column, backfilling, and swapping.
+- **Missing `down` or a `down` that doesn't match `up`**: CI will fail, and production rollback will be unsafe.
+
+### 6. Review
+
+Before merging, request review from the **DBA or backend lead**. They will check naming, `down` correctness, locking impact, and the safety of any data migration.
 
 ---
 

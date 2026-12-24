@@ -178,7 +178,23 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
 
 - Bugs → [Bug Report](.github/ISSUE_TEMPLATE/bug_report.md)
 - Features → [Feature Request](.github/ISSUE_TEMPLATE/feature_request.md)
-- Security → **security@stellar.app**
+- Security → [SECURITY.md](SECURITY.md)
+
+---
+
+## Security
+
+We take the security of STELLAR and its users seriously. If you believe you have
+found a vulnerability, please follow our responsible disclosure process:
+
+1. **Do not** open a public issue or PR describing the vulnerability.
+2. Email **security@ajosave.app** with a description of the issue, steps to
+   reproduce, and any relevant proof-of-concept.
+3. We will acknowledge your report and work with you on a fix and coordinated
+   disclosure timeline.
+
+Full details, including scope and safe-harbour terms, are documented in
+[SECURITY.md](SECURITY.md).
 
 ---
 

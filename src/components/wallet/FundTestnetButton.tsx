@@ -8,8 +8,26 @@ interface Props {
 }
 
 /**
- * Rendered only when NEXT_PUBLIC_STELLAR_NETWORK=testnet.
- * Calls the faucet endpoint to fund the given Stellar account with XLM + USDC.
+ * FundTestnetButton — QA testnet faucet trigger.
+ *
+ * Intended for QA testers who need a funded Stellar testnet account before
+ * exercising contribution and payout flows. See the step-by-step guide at
+ * `docs/stellar-testnet-setup.md` (keep this comment in sync with that doc).
+ *
+ * Behaviour:
+ * - Renders `null` unless `NEXT_PUBLIC_STELLAR_NETWORK=testnet`, so it is
+ *   invisible in production builds.
+ * - On click, sends `POST /api/stellar/faucet` with `{ publicKey }` as JSON.
+ * - The faucet funds the account with both XLM (for fees/reserves) and USDC
+ *   (for contribution/payout testing).
+ * - On success, displays the truncated USDC transaction hash and invokes
+ *   `onSuccess(usdcTxHash)` so callers can refresh balances or advance a flow.
+ * - On failure, surfaces the faucet's error message inline.
+ *
+ * Props:
+ * - `publicKey`: Stellar public key (G...) of the account to fund; the button
+ *   is disabled while this is empty.
+ * - `onSuccess`: optional callback receiving the USDC transaction hash.
  */
 export default function FundTestnetButton({ publicKey, onSuccess }: Props) {
   if (process.env.NEXT_PUBLIC_STELLAR_NETWORK !== "testnet") return null;
