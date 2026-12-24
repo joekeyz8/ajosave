@@ -152,10 +152,10 @@ export function CircleFiltersForm({ filters }: CircleFiltersFormProps) {
             id="circle-search"
             type="search"
             className={styles.input}
-            placeholder="Circle name…"
+            placeholder="Search by name or description…"
             defaultValue={filters.search ?? ""}
             onChange={handleSearch}
-            aria-label="Search circles by name"
+            aria-label="Search circles by name or description"
           />
         </div>
 

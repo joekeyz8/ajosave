@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { useCirclesQuery } from "@/hooks/useCirclesQuery";
 import { usePagination } from "@/hooks/usePagination";
 import { hasActiveCircleFilters } from "@/lib/circleFilters";
@@ -11,6 +12,48 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Pagination } from "@/components/ui/Pagination";
 import type { CircleFilters, Member } from "@/types";
 import styles from "./CircleList.module.css";
+
+/**
+ * Escape a string so it can be embedded in a RegExp without being interpreted
+ * as a pattern metacharacter.
+ */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Split `text` into React nodes, wrapping every case-insensitive occurrence of
+ * `term` in a `<mark>` element so search matches are visually highlighted.
+ *
+ * Returns the original text untouched when there is no search term, the term is
+ * blank, or nothing matches. Multi-word terms are matched as a whole phrase
+ * first; if that yields no match, each whitespace-separated token is matched
+ * individually so partial matches are still surfaced.
+ */
+export function highlightMatch(text: string, term?: string | null): ReactNode {
+  const query = term?.trim();
+  if (!query || !text) return text;
+
+  const buildPattern = (value: string) =>
+    new RegExp(`(${escapeRegExp(value)})`, "gi");
+
+  let pattern = buildPattern(query);
+  if (!pattern.test(text)) {
+    const tokens = query.split(/\s+/).filter(Boolean);
+    if (tokens.length <= 1) return text;
+    pattern = buildPattern(tokens.join("|"));
+    if (!pattern.test(text)) return text;
+  }
+
+  // Reset lastIndex after the `test` calls above before splitting.
+  pattern.lastIndex = 0;
+  const parts = text.split(pattern);
+  if (parts.length <= 1) return text;
+
+  return parts.map((part, index) =>
+    index % 2 === 1 ? <mark key={index}>{part}</mark> : part,
+  );
+}
 
 /**
  * Default number of circles shown per page. The skeleton count while loading
@@ -110,12 +153,22 @@ export function CircleList({ filters, onSuggestionSelect }: CircleListProps) {
   const start = (page - 1) * pageSize + 1;
   const end = Math.min(page * pageSize, totalItems);
   const label = `Showing ${start}–${end} of ${totalItems} circle${totalItems !== 1 ? "s" : ""}`;
+  const searchTerm = filters.search?.trim() || undefined;
 
   return (
     <div>
       <div className={styles.grid}>
         {items.map((circle) => (
-          <CircleCard key={circle.id} circle={circle} members={[] as Member[]} showJoin />
+          <CircleCard
+            key={circle.id}
+            circle={{
+              ...circle,
+              name: highlightMatch(circle.name, searchTerm) as unknown as string,
+              description: highlightMatch(circle.description, searchTerm) as unknown as string,
+            }}
+            members={[] as Member[]}
+            showJoin
+          />
         ))}
       </div>
 

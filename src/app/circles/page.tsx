@@ -36,14 +36,26 @@ export default async function CirclesPage({ searchParams }: CirclesPageProps) {
   const sp = await searchParams;
 
   // Parse filter params from URL (all optional)
+  const search = sp.search?.trim() || undefined;
   const filters: CircleFilters = {
     status: (sp.status as CircleFilters["status"]) || undefined,
     frequency: (sp.frequency as CircleFilters["frequency"]) || undefined,
     minAmount: sp.minAmount ? parseInt(sp.minAmount, 10) : undefined,
     maxAmount: sp.maxAmount ? parseInt(sp.maxAmount, 10) : undefined,
     maxMembers: sp.maxMembers ? parseInt(sp.maxMembers, 10) : undefined,
-    search: sp.search || undefined,
+    search,
   };
+
+  // Any active filter (including a search term) switches the empty state to
+  // the "no matches" variant with a clear-filters action.
+  const hasActiveFilters = Boolean(
+    filters.status ||
+      filters.frequency ||
+      filters.minAmount !== undefined ||
+      filters.maxAmount !== undefined ||
+      filters.maxMembers !== undefined ||
+      filters.search,
+  );
 
   return (
     <div className={styles.page}>
@@ -60,28 +72,8 @@ export default async function CirclesPage({ searchParams }: CirclesPageProps) {
           <CircleFiltersForm filters={filters} />
         </Suspense>
 
-        <Suspense fallback={<div className={styles.empty}><p>Loading circles...</p></div>}>
-          {circles.length === 0 ? (
-            <div className={styles.empty}>
-              {hasActiveFilters ? (
-                <>
-                  <p>No circles match your filters.</p>
-                  <Link href="/circles" className="btn btn--primary">
-                    Clear filters
-                  </Link>
-                </>
-              ) : (
-                <>
-                  <p>No open circles yet.</p>
-                  <Link href="/circles/create" className="btn btn--primary">
-                    Be the first to create one
-                  </Link>
-                </>
-              )}
-            </div>
-          ) : (
-            <PaginatedCircleList circles={circles} />
-          )}
+        <Suspense fallback={<CircleListSkeleton />}>
+          <CircleList filters={filters} highlightSearchTerm={search} />
         </Suspense>
       </div>
     </div>

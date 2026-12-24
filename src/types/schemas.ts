@@ -49,8 +49,13 @@ export const smsPreferencesSchema = z.object({
   enabled: z.boolean({ invalid_type_error: "enabled must be a boolean" }),
 });
 
+export const themePreferenceSchema = z.enum(["light", "dark", "system"], {
+  errorMap: () => ({ message: "Theme preference must be light, dark, or system" }),
+});
+
 export type CreateCircleInput = z.infer<typeof createCircleSchema>;
 export type JoinCircleInput = z.infer<typeof joinCircleSchema>;
 export type VerifyOtpInput = z.infer<typeof verifyOtpSchema>;
 export type SendOtpInput = z.infer<typeof sendOtpSchema>;
 export type SmsPreferencesInput = z.infer<typeof smsPreferencesSchema>;
+export type ThemePreference = z.infer<typeof themePreferenceSchema>;

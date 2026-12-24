@@ -1,4 +1,6 @@
 // ─── User ─────────────────────────────────────────────────────────────────────
+export type ThemePreference = "light" | "dark" | "system";
+
 export interface User {
   id: string;
   phone: string;
@@ -6,6 +8,7 @@ export interface User {
   email?: string;
   stellarPublicKey?: string;
   reputationScore: number; // 0–100, built from on-time contributions
+  themePreference?: ThemePreference; // defaults to "system" when unset
   createdAt: Date;
   /** Whether TOTP two-factor authentication is enabled for this account. */
   totpEnabled?: boolean;
@@ -170,6 +173,11 @@ export interface CircleFilters {
   maxMembers?: number;
   search?: string;
 }
+
+// ─── Validation ───────────────────────────────────────────────────────────────
+import { z } from "zod";
+
+export const themePreferenceSchema = z.enum(["light", "dark", "system"]);
 
 // ─── API ──────────────────────────────────────────────────────────────────────
 export interface ApiSuccess<T> {

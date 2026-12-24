@@ -2,7 +2,23 @@ import logger from "@/lib/logger";
 import { query } from "@/lib/db";
 import { randomUUID } from "crypto";
 import type { Dispute, DisputeType, DisputeStatus } from "@/types";
-import { recordDisputeEvent } from "./dispute-timeline.service";
+import { recordDisputeEvent, broadcastDisputeEvent } from "./dispute-timeline.service";
+
+async function recordAndBroadcastDisputeEvent(
+  disputeId: string,
+  eventType: string,
+  actorId: string | null,
+  detail: string
+): Promise<void> {
+  await recordDisputeEvent(disputeId, eventType, actorId, detail);
+  await broadcastDisputeEvent(disputeId, {
+    disputeId,
+    eventType,
+    actorId,
+    detail,
+    timestamp: new Date().toISOString(),
+  });
+}
 
 export async function createDispute(
   contributionId: string | undefined,
@@ -27,8 +43,10 @@ export async function createDispute(
     [randomUUID(), contributionId || null, memberId, circleId, paystackReference || null, type, reason, evidence || null]
   );
 
-  await recordDisputeEvent(rows[0].id, "created", memberId, reason);
-  if (evidence) await recordDisputeEvent(rows[0].id, "evidence_added", memberId, evidence);
+  await recordAndBroadcastDisputeEvent(rows[0].id, "created", memberId, `Dispute raised: ${reason}`);
+  if (evidence) {
+    await recordAndBroadcastDisputeEvent(rows[0].id, "evidence_added", memberId, `Evidence submitted: ${evidence}`);
+  }
 
   notifyAdminsOfNewDispute(circleId, reason, type).catch((err) =>
     logger.error("[dispute] Admin notification failed:", err)
@@ -116,7 +134,9 @@ export async function updateDisputeStatus(
        created_at as "createdAt", resolved_at as "resolvedAt"`,
     [disputeId, status]
   );
-  if (rows[0]) await recordDisputeEvent(disputeId, "status_changed", null, status);
+  if (rows[0]) {
+    await recordAndBroadcastDisputeEvent(disputeId, "status_changed", null, `Status changed to ${status}`);
+  }
   return rows[0];
 }
 
@@ -138,7 +158,14 @@ export async function resolveDispute(
        created_at as "createdAt", resolved_at as "resolvedAt"`,
     [disputeId, status, resolutionNotes, resolvedBy]
   );
-  if (rows[0]) await recordDisputeEvent(disputeId, "resolved", resolvedBy, `${status}: ${resolutionNotes}`);
+  if (rows[0]) {
+    await recordAndBroadcastDisputeEvent(
+      disputeId,
+      "resolved",
+      resolvedBy,
+      `Dispute ${status}: ${resolutionNotes}`
+    );
+  }
   return rows[0];
 }
 

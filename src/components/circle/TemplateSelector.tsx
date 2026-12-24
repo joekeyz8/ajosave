@@ -127,6 +127,17 @@ function PreviewModal({ template, isActive, onClose, onSelect }: PreviewModalPro
             <dt>Grace period</dt>
             <dd>{values.gracePeriodHours}h</dd>
           </div>
+          <div className={styles.modalRow}>
+            <dt>Version</dt>
+            <dd>v{template.version ?? 1}</dd>
+          </div>
+          <div className={styles.modalRow}>
+            <dt>Usage</dt>
+            <dd>
+              Used {(template.usageCount ?? 0)}{" "}
+              {(template.usageCount ?? 0) === 1 ? "time" : "times"}
+            </dd>
+          </div>
         </dl>
 
         <div className={styles.modalActions}>
@@ -171,10 +182,13 @@ export function TemplateSelector({
           <span className={styles.cardMeta}>Start from scratch</span>
         </button>
 
-        {/* Template cards */}
-        {templates.map((template) => {
+        {/* Template cards (approved, non-deprecated templates only) */}
+        {templates
+          .filter((template) => !template.deprecated)
+          .map((template) => {
           const isActive = template.id === activeTemplateId;
           const symbol = getCurrencySymbol(template.values.contributionCurrency);
+          const usageCount = template.usageCount ?? 0;
           return (
             <div key={template.id} className={styles.cardWrapper}>
               <button
@@ -191,6 +205,10 @@ export function TemplateSelector({
                 <span className={styles.cardMeta}>
                   {template.values.maxMembers} members ·{" "}
                   {formatFrequency(template.values.cycleFrequency)}
+                </span>
+                <span className={styles.cardMeta}>
+                  v{template.version ?? 1} · Used {usageCount}{" "}
+                  {usageCount === 1 ? "time" : "times"}
                 </span>
               </button>
               <button

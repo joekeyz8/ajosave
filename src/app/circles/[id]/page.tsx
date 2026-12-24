@@ -21,6 +21,7 @@ import { CircleWaitlist } from "@/components/circle/CircleWaitlist";
 import { CircleCompletionScreen } from "@/components/circle/CircleCompletionScreen";
 import { ContributeButton } from "@/components/circle/ContributeButton";
 import { DisputeForm } from "@/components/circle/DisputeForm";
+import { DisputeTimeline } from "@/components/circle/DisputeTimeline";
 import { EarlyExitButton } from "@/components/circle/EarlyExitButton";
 import { SectionErrorBoundary } from "@/components/ui/SectionErrorBoundary";
 import Link from "next/link";
@@ -321,6 +322,15 @@ export default async function CircleDetailPage({ params }: Props) {
               circleId={circle.id}
               memberId={members.find((m) => m.userId === userId)?.id ?? ""}
             />
+          </div>
+        )}
+
+        {userId && (
+          <div className="card" style={{ marginTop: "var(--space-6)" }}>
+            <h2 className={styles.sectionTitle}>Dispute Timeline</h2>
+            <SectionErrorBoundary section="Dispute Timeline">
+              <DisputeTimeline circleId={circle.id} currentUserId={userId} isAdmin={isAdmin} />
+            </SectionErrorBoundary>
           </div>
         )}
 

@@ -1,10 +1,17 @@
 import { CreateCircleInput } from "@/types/schemas";
 
+export type TemplateApprovalStatus = "approved" | "pending" | "rejected";
+
 export interface CircleTemplate {
   id: string;
   name: string;
   description: string;
   values: CreateCircleInput;
+  createdBy?: string;
+  version: number;
+  approvalStatus: TemplateApprovalStatus;
+  usageCount?: number;
+  deprecated?: boolean;
 }
 
 export const CIRCLE_TEMPLATES: CircleTemplate[] = [
@@ -22,6 +29,9 @@ export const CIRCLE_TEMPLATES: CircleTemplate[] = [
       gracePeriodHours: 24,
       payoutMethod: "fixed",
     },
+    version: 1,
+    approvalStatus: "approved",
+    deprecated: false,
   },
   {
     id: "friends-weekly-ngn",
@@ -37,6 +47,9 @@ export const CIRCLE_TEMPLATES: CircleTemplate[] = [
       gracePeriodHours: 24,
       payoutMethod: "fixed",
     },
+    version: 1,
+    approvalStatus: "approved",
+    deprecated: false,
   },
   {
     id: "diaspora-monthly-gbp",
@@ -52,6 +65,9 @@ export const CIRCLE_TEMPLATES: CircleTemplate[] = [
       gracePeriodHours: 24,
       payoutMethod: "fixed",
     },
+    version: 1,
+    approvalStatus: "approved",
+    deprecated: false,
   },
   {
     id: "small-group-biweekly-ngn",
@@ -67,5 +83,8 @@ export const CIRCLE_TEMPLATES: CircleTemplate[] = [
       gracePeriodHours: 24,
       payoutMethod: "fixed",
     },
+    version: 1,
+    approvalStatus: "approved",
+    deprecated: false,
   },
 ];

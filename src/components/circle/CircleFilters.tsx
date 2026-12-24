@@ -51,13 +51,13 @@ export function CircleFilters() {
     [router, searchParams]
   );
 
-  // Debounce search input
+  // Debounce search input (350 ms, aligned with CircleFiltersForm)
   useEffect(() => {
     const timer = setTimeout(() => {
       if (search !== (searchParams.get("search") || "")) {
         updateFilters({ search });
       }
-    }, 500);
+    }, 350);
     return () => clearTimeout(timer);
   }, [search, searchParams, updateFilters]);
 
@@ -80,8 +80,9 @@ export function CircleFilters() {
         <label className={styles.label} htmlFor="filter-search">Search</label>
         <input
           id="filter-search"
-          type="text"
-          placeholder="Search by circle name..."
+          type="search"
+          placeholder="Search circles by name or description..."
+          aria-label="Search circles by name or description"
           className={`${styles.input} ${styles.searchInput}`}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
