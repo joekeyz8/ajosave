@@ -36,14 +36,156 @@ interface UserDetails {
   displayName: string;
   smsNotificationsEnabled: boolean;
   emailNotificationsEnabled: boolean;
+  pushNotificationsEnabled: boolean;
+  payoutRemindersEnabled: boolean;
 }
 
 async function getUserDetails(userId: string): Promise<UserDetails | null> {
   const { rows } = await query(
-    "SELECT phone, email, display_name AS \"displayName\", sms_notifications_enabled AS \"smsNotificationsEnabled\", email_notifications_enabled AS \"emailNotificationsEnabled\" FROM users WHERE id = $1",
+    "SELECT phone, email, display_name AS \"displayName\", sms_notifications_enabled AS \"smsNotificationsEnabled\", email_notifications_enabled AS \"emailNotificationsEnabled\", push_notifications_enabled AS \"pushNotificationsEnabled\", payout_reminders_enabled AS \"payoutRemindersEnabled\" FROM users WHERE id = $1",
     [userId]
   );
   return rows[0] || null;
+}
+
+interface PushSubscriptionRecord {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+interface PushDeviceTokenRecord {
+  token: string;
+  platform: string;
+}
+
+/**
+ * Deliver a push notification to all registered web push subscriptions and
+ * Capacitor/FCM device tokens for a user. Failures are logged, never thrown.
+ */
+async function sendPushToUser(
+  userId: string,
+  payload: { title: string; body: string; data?: Record<string, unknown> }
+): Promise<void> {
+  const [subscriptionsResult, tokensResult] = await Promise.allSettled([
+    query(
+      "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = $1",
+      [userId]
+    ),
+    query(
+      "SELECT token, platform FROM push_device_tokens WHERE user_id = $1",
+      [userId]
+    ),
+  ]);
+
+  const subscriptions: PushSubscriptionRecord[] =
+    subscriptionsResult.status === "fulfilled" ? subscriptionsResult.value.rows : [];
+  const deviceTokens: PushDeviceTokenRecord[] =
+    tokensResult.status === "fulfilled" ? tokensResult.value.rows : [];
+
+  if (subscriptionsResult.status === "rejected") {
+    logger.error(`Failed to load web push subscriptions for ${userId}:`, subscriptionsResult.reason);
+  }
+  if (tokensResult.status === "rejected") {
+    logger.error(`Failed to load push device tokens for ${userId}:`, tokensResult.reason);
+  }
+
+  const deliveries: Promise<void>[] = [];
+
+  // Web push (service worker) subscriptions
+  for (const subscription of subscriptions) {
+    deliveries.push(
+      (async () => {
+        try {
+          const { sendWebPush } = await import("@/lib/push");
+          await sendWebPush(
+            {
+              endpoint: subscription.endpoint,
+              keys: { p256dh: subscription.p256dh, auth: subscription.auth },
+            },
+            payload
+          );
+        } catch (error) {
+          logger.error(`Failed to send web push to ${userId}:`, error);
+        }
+      })()
+    );
+  }
+
+  // Mobile (Capacitor / FCM) device tokens
+  for (const device of deviceTokens) {
+    deliveries.push(
+      (async () => {
+        try {
+          const { sendDevicePush } = await import("@/lib/push");
+          await sendDevicePush(device.token, device.platform, payload);
+        } catch (error) {
+          logger.error(`Failed to send device push to ${userId}:`, error);
+        }
+      })()
+    );
+  }
+
+  if (deliveries.length > 0) {
+    await Promise.allSettled(deliveries);
+  }
+}
+
+/**
+ * Send a push notification 24 hours before a scheduled payout.
+ * Respects the user's push and payout-reminder preferences.
+ */
+export async function notifyPayoutReminderPush(
+  userId: string,
+  circleName: string,
+  amount: string,
+  hoursUntilPayout: number = 24
+): Promise<void> {
+  const userDetails = await getUserDetails(userId);
+  if (!userDetails) return;
+  if (!userDetails.pushNotificationsEnabled || !userDetails.payoutRemindersEnabled) return;
+
+  try {
+    await sendPushToUser(userId, {
+      title: "Payout coming up",
+      body: `Your ${amount} USDC payout from "${circleName}" is scheduled in ${hoursUntilPayout} hours.`,
+      data: {
+        type: "payout_reminder",
+        circleName,
+        amount,
+        hoursUntilPayout,
+      },
+    });
+  } catch (error) {
+    logger.error(`Failed to send payout reminder push to ${userId}:`, error);
+  }
+}
+
+/**
+ * Send a push notification to the payout recipient when a payout is processed.
+ */
+export async function notifyPayoutProcessedPush(
+  recipientUserId: string,
+  circleName: string,
+  amount: string
+): Promise<void> {
+  const userDetails = await getUserDetails(recipientUserId);
+  if (!userDetails) return;
+  if (!userDetails.pushNotificationsEnabled) return;
+
+  try {
+    await sendPushToUser(recipientUserId, {
+      title: "Payout processed",
+      body: `Your ${amount} USDC payout from "${circleName}" has been processed.`,
+      data: {
+        type: "payout_processed",
+        circleName,
+        amount,
+      },
+    });
+  } catch (error) {
+    logger.error(`Failed to send payout processed push to ${recipientUserId}:`, error);
+  }
 }
 
 /**
@@ -77,6 +219,11 @@ export async function notifyPayoutReminder(
     } catch (error) {
       logger.error(`Failed to send payout reminder email to ${userId}:`, error);
     }
+  }
+
+  // Try push notification if enabled
+  if (userDetails.pushNotificationsEnabled && userDetails.payoutRemindersEnabled) {
+    await notifyPayoutReminderPush(userId, circleName, amount, hoursUntilPayout);
   }
 }
 
@@ -212,6 +359,20 @@ export async function notifyPayoutProcessed(
       } catch (error) {
         logger.error(`Failed to send payout processed email to ${userId}:`, error);
       }
+    }
+
+    // Try push notification if enabled
+    if (userDetails.pushNotificationsEnabled) {
+      await sendPushToUser(userId, {
+        title: "Payout processed",
+        body: `${recipientName} received a ${amount} USDC payout from "${circleName}".`,
+        data: {
+          type: "payout_processed",
+          circleName,
+          amount,
+          recipientName,
+        },
+      });
     }
   });
 
@@ -394,6 +555,32 @@ export async function toggleSmsNotifications(
 ): Promise<void> {
   await query(
     "UPDATE users SET sms_notifications_enabled = $1 WHERE id = $2",
+    [enabled, userId]
+  );
+}
+
+/**
+ * Toggle push notifications for a user
+ */
+export async function togglePushNotifications(
+  userId: string,
+  enabled: boolean
+): Promise<void> {
+  await query(
+    "UPDATE users SET push_notifications_enabled = $1 WHERE id = $2",
+    [enabled, userId]
+  );
+}
+
+/**
+ * Toggle payout reminder notifications for a user
+ */
+export async function togglePayoutReminders(
+  userId: string,
+  enabled: boolean
+): Promise<void> {
+  await query(
+    "UPDATE users SET payout_reminders_enabled = $1 WHERE id = $2",
     [enabled, userId]
   );
 }

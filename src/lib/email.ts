@@ -1074,3 +1074,117 @@ export async function sendCircleResumedEmail(
     text,
   });
 }
+
+export interface ApiDeprecationNoticeParams {
+  email: string;
+  displayName: string;
+  userId: string;
+  endpoint: string;
+  deprecationDate: Date;
+  sunsetDate: Date;
+  successorEndpoint?: string | null;
+  changelogUrl?: string;
+  policyUrl?: string;
+}
+
+/**
+ * Send a deprecation warning email to a known API consumer
+ */
+export async function sendApiDeprecationNoticeEmail(
+  params: ApiDeprecationNoticeParams
+): Promise<void> {
+  const {
+    email,
+    displayName,
+    userId,
+    endpoint,
+    deprecationDate,
+    sunsetDate,
+    successorEndpoint,
+    changelogUrl = `${serverConfig.app.url}/changelog`,
+    policyUrl = `${serverConfig.app.url}/docs/api-deprecation-policy`,
+  } = params;
+
+  const formatDate = (date: Date): string =>
+    date.toLocaleDateString("en-US", {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+
+  const deprecationDateStr = formatDate(deprecationDate);
+  const sunsetDateStr = formatDate(sunsetDate);
+
+  const successorHtml = successorEndpoint
+    ? `<p><strong>Replacement endpoint:</strong> <code>${successorEndpoint}</code></p>`
+    : `<p>No direct replacement endpoint is available. Please review the deprecation policy for migration guidance.</p>`;
+
+  const successorText = successorEndpoint
+    ? `Replacement endpoint: ${successorEndpoint}`
+    : "No direct replacement endpoint is available. Please review the deprecation policy for migration guidance.";
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8">
+        <style>
+          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+          .header { background: #F59E0B; color: white; padding: 20px; text-align: center; }
+          .content { padding: 20px; background: #f9fafb; }
+          .endpoint { font-family: monospace; background: #e5e7eb; padding: 2px 6px; border-radius: 4px; }
+          .button { display: inline-block; padding: 12px 24px; background: #4F46E5; color: white; text-decoration: none; border-radius: 6px; margin: 20px 0; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h1>⚠️ API Deprecation Notice</h1>
+          </div>
+          <div class="content">
+            <p>Hi ${displayName},</p>
+            <p>This is a notice that an API endpoint you use has been deprecated:</p>
+            <p><strong>Deprecated endpoint:</strong> <span class="endpoint">${endpoint}</span></p>
+            <p><strong>Deprecated on:</strong> ${deprecationDateStr}</p>
+            <p><strong>Sunset date (will stop working):</strong> ${sunsetDateStr}</p>
+            ${successorHtml}
+            <p>Please migrate before the sunset date to avoid service interruptions.</p>
+            <a href="${changelogUrl}" class="button">View API Changelog</a>
+            <p>For details on our deprecation process, see the <a href="${policyUrl}" style="color: #4F46E5;">API Deprecation Policy</a>.</p>
+            <p><strong>The Ajosave Team</strong></p>
+          </div>
+          ${getUnsubscribeFooterHtml(userId)}
+        </div>
+      </body>
+    </html>
+  `;
+
+  const text = `
+    API Deprecation Notice
+
+    Hi ${displayName},
+
+    This is a notice that an API endpoint you use has been deprecated:
+
+    Deprecated endpoint: ${endpoint}
+    Deprecated on: ${deprecationDateStr}
+    Sunset date (will stop working): ${sunsetDateStr}
+    ${successorText}
+
+    Please migrate before the sunset date to avoid service interruptions.
+
+    View API Changelog: ${changelogUrl}
+    API Deprecation Policy: ${policyUrl}
+
+    The Ajosave Team
+    ${getUnsubscribeFooterText(userId)}
+  `;
+
+  await sendEmail({
+    to: email,
+    subject: `API Deprecation Notice: ${endpoint} (sunset ${sunsetDateStr})`,
+    html,
+    text,
+  });
+}

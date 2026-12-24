@@ -14,6 +14,18 @@
  *   CRON_SECRET header check in each handler, not by IP rate limiting).
  * - Webhooks get a generous limit (300 req / 60 s) keyed by IP; fail-open so
  *   payment callbacks are never accidentally dropped.
+ *
+ * Redis data model
+ * ────────────────
+ * Limiter buckets are stored in Redis under the `rl:` namespace (see
+ * `docs/redis-data-model.md` for the full key catalogue, TTLs and ownership):
+ *
+ *   rl:{policy}:{subject}   e.g. rl:auth-otp:ip:203.0.113.7
+ *                                rl:payments:u:usr_123
+ *
+ * where `{subject}` is `ip:{ip}` or `u:{userId}` (see `rateLimitKey`).
+ * These keys are ephemeral and safe to delete manually — the only effect is
+ * that the current rate-limit window resets.
  */
 
 export type RateLimitKeyBy = "ip" | "user";
@@ -277,10 +289,14 @@ export function resolveRateLimitPolicy(
   );
 }
 
-/** Build the limiter bucket key; falls back to IP when a user-keyed policy has no user. */
+/**
+ * Build the limiter bucket key; falls back to IP when a user-keyed policy has no user.
+ *
+ * Format: `rl:{policy}:{subject}` — documented in `docs/redis-data-model.md`.
+ */
 export function rateLimitKey(policy: RateLimitPolicy, ip: string, userId?: string | null): string {
   const subject = policy.keyBy === "user" && userId ? `u:${userId}` : `ip:${ip || "unknown"}`;
-  return `${policy.name}:${subject}`;
+  return `rl:${policy.name}:${subject}`;
 }
 
 export interface RateLimitDecision {

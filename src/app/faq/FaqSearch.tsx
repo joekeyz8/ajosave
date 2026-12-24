@@ -188,9 +188,9 @@ export default function FaqSearch({ sections }: Props) {
                     className={styles.faqItem}
                     aria-hidden={!isVisible ? "true" : undefined}
                   >
-                    <h3 className={styles.question}>
+                    <h2 className={styles.question}>
                       {highlight(item.question, query)}
-                    </h3>
+                    </h2>
                     <p className={styles.answer}>
                       {highlight(item.answer, query)}
                     </p>

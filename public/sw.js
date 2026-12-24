@@ -210,3 +210,105 @@ function addOfflineHeader(response) {
   headers.set("X-Served-By", "service-worker-cache");
   return new Response(response.body, { status: response.status, headers });
 }
+
+// ---------------------------------------------------------------------------
+// Push notifications
+// ---------------------------------------------------------------------------
+
+/**
+ * Default notification payload used when the push message has no body
+ * or cannot be parsed as JSON.
+ */
+const DEFAULT_NOTIFICATION = {
+  title: "Ajosave",
+  body: "You have a new notification.",
+  tag: "ajosave-general",
+  url: "/dashboard",
+};
+
+/**
+ * Parse the incoming push payload. Supports both JSON payloads
+ * ({ title, body, data, tag, url }) and plain-text bodies.
+ */
+function parsePushPayload(event) {
+  if (!event.data) return { ...DEFAULT_NOTIFICATION };
+
+  try {
+    const parsed = event.data.json();
+    if (parsed && typeof parsed === "object") {
+      const data = parsed.data && typeof parsed.data === "object" ? parsed.data : {};
+      return {
+        title: parsed.title || DEFAULT_NOTIFICATION.title,
+        body: parsed.body || DEFAULT_NOTIFICATION.body,
+        tag: parsed.tag || data.tag || DEFAULT_NOTIFICATION.tag,
+        url: parsed.url || data.url || DEFAULT_NOTIFICATION.url,
+        data,
+      };
+    }
+  } catch {
+    // Fall through to plain-text handling.
+  }
+
+  try {
+    const text = event.data.text();
+    if (text) {
+      return { ...DEFAULT_NOTIFICATION, body: text };
+    }
+  } catch {
+    // Ignore – use defaults.
+  }
+
+  return { ...DEFAULT_NOTIFICATION };
+}
+
+/**
+ * Resolve the in-app URL a notification should open.
+ * Payout reminders / processed notifications carry a circleId in `data`.
+ */
+function resolveNotificationUrl(payload) {
+  const data = payload.data || {};
+  if (data.url) return data.url;
+  if (data.circleId) return `/circles/${data.circleId}`;
+  if (payload.url) return payload.url;
+  return DEFAULT_NOTIFICATION.url;
+}
+
+self.addEventListener("push", (event) => {
+  const payload = parsePushPayload(event);
+  const url = resolveNotificationUrl(payload);
+
+  const options = {
+    body: payload.body,
+    tag: payload.tag,
+    icon: "/icons/icon-192.svg",
+    badge: "/icons/icon-192.svg",
+    data: { ...payload.data, url },
+    renotify: true,
+  };
+
+  event.waitUntil(self.registration.showNotification(payload.title, options));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+
+  const data = event.notification.data || {};
+  const targetUrl = data.url || DEFAULT_NOTIFICATION.url;
+  const target = new URL(targetUrl, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: "window", includeUncontrolled: true })
+      .then((clientList) => {
+        for (const client of clientList) {
+          if (client.url === target && "focus" in client) {
+            return client.focus();
+          }
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(target);
+        }
+        return undefined;
+      }),
+  );
+});

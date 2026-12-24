@@ -3,6 +3,7 @@ import * as Sentry from "@sentry/nextjs";
 import { sendUsdcPayment } from "@/lib/stellar";
 import { getCircleById, getMembersByCircle, updateCircleStatus } from "./circle.service";
 import { queueCertificatesForCircle } from "./certificate.service";
+import { sendPayoutProcessedPush } from "./notification.service";
 import { withPayoutLock } from "./payout-lock";
 import { transaction, query } from "@/lib/db";
 import { enqueueEvent } from "@/lib/outbox";
@@ -232,6 +233,27 @@ async function processCyclePayoutLocked(
       // Re-throw so the caller knows the operation failed.
       // A reconciliation job (transactional outbox pattern) will retry the DB write.
       throw new Error(errorMessage);
+    }
+
+    // ── 5b. Send push notification to the payout recipient ─────────────────
+    // Best-effort: the payout is already recorded, so a push failure must not
+    // fail the payout. The helper respects the recipient's notification
+    // preferences and no-ops when push is disabled or unconfigured.
+    try {
+      await sendPayoutProcessedPush({
+        circleId,
+        circleName: circle.name,
+        recipientMemberId,
+        cycleNumber,
+        amountUsdc: totalPot,
+        txHash,
+        paidAt,
+      });
+    } catch (pushErr) {
+      logger.warn(
+        `[payout.service] Failed to send payout push notification for circle ${circleId} cycle ${cycleNumber}`,
+        pushErr
+      );
     }
 
     // ── 6. Advance circle status if all members have been paid ──────────────

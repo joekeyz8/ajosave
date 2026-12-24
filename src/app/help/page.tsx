@@ -17,6 +17,16 @@ export default function HelpPage() {
         </p>
 
         <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>Frequently Asked Questions</h2>
+          <p className={styles.text}>
+            Looking for quick answers about how Ajo circles work, payout ordering, missed
+            contributions, early exit, or fees? Visit our{" "}
+            <a href="/faq" className={styles.link}>FAQ page</a> for answers to the most
+            common questions.
+          </p>
+        </section>
+
+        <section className={styles.section}>
           <h2 className={styles.sectionTitle}>Setting Up Your Stellar Wallet</h2>
           <p className={styles.text}>
             Ajosave uses the Stellar blockchain for all transactions. To receive payouts, {"you'll"} 
@@ -91,7 +101,8 @@ export default function HelpPage() {
         <div className={styles.support}>
           <h3>Need more help?</h3>
           <p>
-            Email us at <a href="mailto:support@ajosave.app">support@ajosave.app</a> or 
+            Check our <a href="/faq" className={styles.link}>Frequently Asked Questions</a> first,
+            or email us at <a href="mailto:support@ajosave.app">support@ajosave.app</a> or 
             join our <a href="https://t.me/ajosave" target="_blank" rel="noopener noreferrer">Telegram community</a>.
           </p>
         </div>
