@@ -8,6 +8,7 @@ const MIN_SCORE = 0;
 const MAX_SCORE = 100;
 const DECAY_PERIOD_DAYS = 180; // Score decays linearly to 0 over 6 months of inactivity
 const DAY_MS = 24 * 60 * 60 * 1000;
+const WAIVER_MIN_REPUTATION = 70; // Score must be strictly greater than this to qualify
 
 // Contribution streak milestones (issue #591)
 export const STREAK_MILESTONES = [3, 6, 12] as const;
@@ -169,6 +170,32 @@ export async function checkReputationGate(
   return {
     eligible: currentScore >= requiredScore,
     currentScore,
+  };
+}
+
+/**
+ * Evaluate eligibility for the one-time first-missed-contribution penalty waiver (issue #603).
+ *
+ * A member qualifies when their reputation score is strictly greater than 70 and
+ * they have never had a penalty waived before. Callers should invoke this before
+ * charging a penalty on a missed contribution.
+ */
+export async function checkPenaltyWaiverEligibility(
+  userId: string
+): Promise<{ eligible: boolean; reputationScore: number; hasPreviousWaiver: boolean }> {
+  const reputationScore = await getUserReputation(userId);
+
+  const { rows } = await query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM penalties
+     WHERE user_id = $1 AND waived = true`,
+    [userId]
+  );
+  const hasPreviousWaiver = Number(rows[0]?.count ?? 0) > 0;
+
+  return {
+    eligible: reputationScore > WAIVER_MIN_REPUTATION && !hasPreviousWaiver,
+    reputationScore,
+    hasPreviousWaiver,
   };
 }
 

@@ -29,20 +29,20 @@ export function Footer() {
               <li><Link href="/faq" className={styles.link}>FAQ</Link></li>
               <li><Link href="/help" className={styles.link}>Help Center</Link></li>
               <li>
-                <a 
-                  href="https://github.com/JosephOnuh/ajosave" 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
+                <a
+                  href="https://github.com/JosephOnuh/ajosave"
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className={styles.link}
                 >
                   GitHub
                 </a>
               </li>
               <li>
-                <a 
-                  href="https://stellar.org" 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
+                <a
+                  href="https://stellar.org"
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className={styles.link}
                 >
                   About Stellar
@@ -55,30 +55,30 @@ export function Footer() {
             <h4 className={styles.title}>Legal</h4>
             <ul className={styles.links}>
               <li>
-                <a 
-                  href="https://github.com/JosephOnuh/ajosave/blob/main/LICENSE" 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
+                <a
+                  href="https://github.com/JosephOnuh/ajosave/blob/main/LICENSE"
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className={styles.link}
                 >
                   License
                 </a>
               </li>
               <li>
-                <a 
-                  href="https://github.com/JosephOnuh/ajosave/blob/main/SECURITY.md" 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
+                <a
+                  href="https://github.com/JosephOnuh/ajosave/blob/main/SECURITY.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className={styles.link}
                 >
                   Security
                 </a>
               </li>
               <li>
-                <a 
-                  href="https://github.com/JosephOnuh/ajosave/blob/main/CODE_OF_CONDUCT.md" 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
+                <a
+                  href="https://github.com/JosephOnuh/ajosave/blob/main/CODE_OF_CONDUCT.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className={styles.link}
                 >
                   Code of Conduct
@@ -93,7 +93,15 @@ export function Footer() {
             © {new Date().getFullYear()} Ajosave. Open source under MIT License.
           </p>
           <p className={styles.built}>
-            Built on <a href="https://stellar.org" target="_blank" rel="noopener noreferrer" className={styles.stellarLink}>Stellar</a>
+            Built on{" "}
+            <a
+              href="https://stellar.org"
+              target="_blank"
+              rel="noopener noreferrer"
+              className={styles.stellarLink}
+            >
+              Stellar
+            </a>
           </p>
         </div>
       </div>

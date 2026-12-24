@@ -81,6 +81,18 @@ We consider security research conducted in good faith and in line with this poli
 
 Vulnerabilities in Ajosave's direct dependencies should be reported here as well when a fix requires an application-level change (for example a pinned version that cannot be upgraded without a code change). Include the dependency name, affected version range, and the upstream advisory link.
 
+### Supply-chain posture (OpenSSF Scorecard)
+
+Ajosave continuously evaluates its supply-chain security posture with the [OpenSSF Scorecard](https://github.com/ossf/scorecard) GitHub Action. The check runs on every push to `main` and on a weekly schedule, covering branch protection, CI security, dependency pinning, code review, and related practices.
+
+- **Target:** a Scorecard score of at least **7 / 10** within 90 days of adoption.
+- **Where results appear:** findings are published to the repository's *Security* tab (GitHub code scanning alerts) and the Scorecard results are uploaded as a SARIF report by the workflow.
+- **Reviewing findings:** maintainers triage new Scorecard alerts in the *Security* tab during the regular security review. Each alert is either remediated (for example by pinning a dependency, tightening branch protection, or enabling a required check) or explicitly accepted with a written rationale in the tracking issue.
+- **Remediation:** fixes are made through normal pull requests and reviewed like any other change. Alerts that cannot be fixed immediately are tracked in an issue with an owner and a target date, and the score is re-checked on the next scheduled run.
+
+Supply-chain issues that require an application-level change should still be reported through the private channels above rather than as a public issue.
+=======
+
 ### Questions
 
 Questions about this policy, the severity of a finding, or the disclosure timeline can be sent to security@stellar.app. We are happy to work with you on a coordinated schedule.

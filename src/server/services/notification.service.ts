@@ -27,6 +27,7 @@ import {
   sendCircleResumedEmail,
   sendCircleCompletedEmail,
   sendInviteRedeemedEmail,
+  sendContributionReceiptEmail,
 } from "@/lib/email";
 
 interface UserDetails {
@@ -280,6 +281,42 @@ export async function notifyContributionReceived(
       await sendContributionReceivedEmail(userDetails.email, userDetails.displayName, circleName, amount, cycleNumber, userId);
     } catch (error) {
       logger.error(`Failed to send contribution received email to ${userId}:`, error);
+    }
+  }
+}
+
+/**
+ * Send a contribution payment receipt email to the member.
+ * Includes amount in NGN and USDC, circle name, cycle number, timestamp and reference number.
+ * Respects the user's email notification preference; failures are logged and never thrown.
+ */
+export async function notifyContributionReceipt(
+  userId: string,
+  circleName: string,
+  amountUsdc: string,
+  amountNgn: string,
+  cycleNumber: number,
+  referenceNumber: string,
+  paidAt: Date = new Date()
+): Promise<void> {
+  const userDetails = await getUserDetails(userId);
+  if (!userDetails) return;
+
+  if (userDetails.emailNotificationsEnabled && userDetails.email) {
+    try {
+      await sendContributionReceiptEmail(
+        userDetails.email,
+        userDetails.displayName,
+        circleName,
+        amountUsdc,
+        amountNgn,
+        cycleNumber,
+        referenceNumber,
+        paidAt,
+        userId
+      );
+    } catch (error) {
+      logger.error(`Failed to send contribution receipt email to ${userId}:`, error);
     }
   }
 }

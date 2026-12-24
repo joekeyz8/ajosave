@@ -34,6 +34,153 @@ export interface ActivityStatement {
   entries: ActivityEntry[];
 }
 
+export interface ContributionReceipt {
+  contributionId: string;
+  userId: string;
+  circleId: string;
+  circleName: string;
+  cycleNumber: number;
+  amountUsdc: string;
+  amountNgn: string;
+  referenceNumber: string;
+  paystackReference: string | null;
+  txHash: string | null;
+  contributedAt: Date;
+  generatedAt: Date;
+}
+
+export interface ContributionReceiptPdf {
+  receipt: ContributionReceipt;
+  filename: string;
+  contentType: string;
+  buffer: Buffer;
+}
+
+const USDC_TO_NGN_RATE = 1600;
+
+function formatNgn(amountUsdc: string): string {
+  const ngn = parseFloat(amountUsdc) * USDC_TO_NGN_RATE;
+  return ngn.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function escapePdfText(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+}
+
+function buildReceiptPdfBuffer(lines: string[]): Buffer {
+  const content = [
+    "BT",
+    "/F1 12 Tf",
+    "50 780 Td",
+    ...lines.flatMap((line, index) => (index === 0 ? [line] : ["0 -20 Td", line])),
+    "ET",
+  ]
+    .map((line) => (line.startsWith("BT") || line.startsWith("ET") || line.startsWith("/F1") || line.startsWith("50 ") || line.startsWith("0 ") ? line : `(${escapePdfText(line)}) Tj`))
+    .join("\n");
+
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${Buffer.byteLength(content, "utf8")} >>\nstream\n${content}\nendstream`,
+  ];
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objects.forEach((obj, index) => {
+    offsets.push(Buffer.byteLength(pdf, "utf8"));
+    pdf += `${index + 1} 0 obj\n${obj}\nendobj\n`;
+  });
+
+  const xrefOffset = Buffer.byteLength(pdf, "utf8");
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  offsets.forEach((offset) => {
+    pdf += `${offset.toString().padStart(10, "0")} 00000 n \n`;
+  });
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+
+  return Buffer.from(pdf, "utf8");
+}
+
+export async function generateContributionReceipt(
+  contributionId: string,
+  userId: string
+): Promise<ContributionReceiptPdf | null> {
+  const result = await query<{
+    id: string;
+    circle_id: string;
+    circle_name: string;
+    cycle_number: number;
+    amount_usdc: string;
+    amount_ngn: string | null;
+    reference_number: string | null;
+    paystack_reference: string | null;
+    tx_hash: string | null;
+    created_at: Date;
+  }>(
+    `SELECT c.id, c.circle_id, ci.name AS circle_name, c.cycle_number,
+            c.amount_usdc, c.amount_ngn, c.reference_number,
+            c.paystack_reference, c.tx_hash, c.created_at
+     FROM contributions c
+     JOIN members m ON m.id = c.member_id
+     JOIN circles ci ON ci.id = c.circle_id
+     WHERE c.id = $1
+       AND m.user_id = $2
+       AND c.status = 'confirmed'
+     LIMIT 1`,
+    [contributionId, userId]
+  );
+
+  const row = result.rows[0];
+  if (!row) {
+    logger.warn({ contributionId, userId }, "contribution receipt not found");
+    return null;
+  }
+
+  const amountNgn = row.amount_ngn ?? formatNgn(row.amount_usdc);
+  const referenceNumber = row.reference_number ?? row.paystack_reference ?? row.id;
+
+  const receipt: ContributionReceipt = {
+    contributionId: row.id,
+    userId,
+    circleId: row.circle_id,
+    circleName: row.circle_name,
+    cycleNumber: row.cycle_number,
+    amountUsdc: row.amount_usdc,
+    amountNgn,
+    referenceNumber,
+    paystackReference: row.paystack_reference,
+    txHash: row.tx_hash,
+    contributedAt: row.created_at,
+    generatedAt: new Date(),
+  };
+
+  const lines = [
+    "Contribution Receipt",
+    `Circle: ${receipt.circleName}`,
+    `Cycle: ${receipt.cycleNumber}`,
+    `Amount: NGN ${receipt.amountNgn} / ${receipt.amountUsdc} USDC`,
+    `Timestamp: ${receipt.contributedAt.toISOString()}`,
+    `Reference: ${receipt.referenceNumber}`,
+    ...(receipt.paystackReference ? [`Paystack Reference: ${receipt.paystackReference}`] : []),
+    ...(receipt.txHash ? [`Transaction Hash: ${receipt.txHash}`] : []),
+    `Generated: ${receipt.generatedAt.toISOString()}`,
+  ];
+
+  logger.info(
+    { contributionId, userId, referenceNumber },
+    "contribution receipt generated"
+  );
+
+  return {
+    receipt,
+    filename: `contribution-receipt-${receipt.referenceNumber}.pdf`,
+    contentType: "application/pdf",
+    buffer: buildReceiptPdfBuffer(lines),
+  };
+}
+
 export async function generateActivityStatement(
   userId: string,
   opts: { from?: Date; to?: Date } = {}
