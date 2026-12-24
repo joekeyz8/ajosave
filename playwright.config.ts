@@ -18,6 +18,12 @@ export default defineConfig({
       testMatch: /e2e\/(?!visual\/|accessibility\/).*\.spec\.ts/,
       use: { ...devices["Desktop Chrome"] },
     },
+    // Early exit flow — issue #522
+    {
+      name: "early-exit",
+      testMatch: /e2e\/early-exit\/.*\.spec\.ts/,
+      use: { ...devices["Desktop Chrome"] },
+    },
     // Accessibility tests — issue #91
     {
       name: "accessibility",

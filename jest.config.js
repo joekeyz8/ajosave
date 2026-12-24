@@ -7,6 +7,10 @@ const config = {
   testEnvironment: "jest-environment-jsdom",
   moduleNameMapper: { "^@/(.*)$": "<rootDir>/src/$1" },
   testPathIgnorePatterns: ["<rootDir>/node_modules/", "<rootDir>/.next/", "<rootDir>/e2e/"],
+  testMatch: [
+    "<rootDir>/src/**/__tests__/**/*.{ts,tsx}",
+    "<rootDir>/src/**/*.{spec,test}.{ts,tsx}",
+  ],
   collectCoverageFrom: [
     "src/**/*.{ts,tsx}",
     "!src/**/*.d.ts",
@@ -22,6 +26,24 @@ const config = {
       functions: 70,
       branches: 70,
       statements: 70,
+    },
+    "./src/lib/payment-state-machine.ts": {
+      lines: 100,
+      functions: 100,
+      branches: 100,
+      statements: 100,
+    },
+    "./src/lib/encryption.ts": {
+      lines: 90,
+      functions: 90,
+      branches: 90,
+      statements: 90,
+    },
+    "./src/lib/lockout.ts": {
+      lines: 90,
+      functions: 90,
+      branches: 90,
+      statements: 90,
     },
   },
   // Integration, performance, and chaos tests opt into the Node environment

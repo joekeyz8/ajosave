@@ -32,6 +32,19 @@ const _DB_IDLE_TIMEOUT_MS = parseInt(process.env.DB_IDLE_TIMEOUT_MS ?? "30000", 
 const DB_MAX_RETRIES = parseInt(process.env.DB_MAX_RETRIES ?? "3", 10);
 const DB_RETRY_DELAY_MS = parseInt(process.env.DB_RETRY_DELAY_MS ?? "500", 10);
 
+/**
+ * Resolve the connection string for the primary pool.
+ *
+ * Integration tests start an ephemeral PostgreSQL container in a global setup
+ * and publish its connection string via `TEST_DATABASE_URL` (see
+ * `tests/integration/global-setup.ts`). When that variable is present it takes
+ * precedence over the configured `DATABASE_URL` so tests never touch a real
+ * database.
+ */
+function getDatabaseUrl(): string {
+  return process.env.TEST_DATABASE_URL || serverConfig.database.url;
+}
+
 const DB_STATEMENT_TIMEOUT_MS = parseInt(process.env.DB_STATEMENT_TIMEOUT_MS ?? "10000", 10);
 const DB_BACKGROUND_STATEMENT_TIMEOUT_MS = parseInt(
   process.env.DB_BACKGROUND_STATEMENT_TIMEOUT_MS ?? "60000",
@@ -62,7 +75,7 @@ let backgroundPool: Pool | null = null;
 function getBackgroundPool(): Pool {
   if (!backgroundPool) {
     backgroundPool = new Pool({
-      connectionString: serverConfig.database.url,
+      connectionString: getDatabaseUrl(),
       max: parseInt(process.env.DB_BACKGROUND_POOL_SIZE ?? "3", 10),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
@@ -97,7 +110,7 @@ function getPool(): Pool {
     const minPoolSize = parseInt(process.env.DB_POOL_MIN ?? "2", 10);
     
     pool = new Pool({
-      connectionString: serverConfig.database.url,
+      connectionString: getDatabaseUrl(),
       max: maxPoolSize,
       min: minPoolSize,
       idleTimeoutMillis: 30_000,
@@ -328,6 +341,8 @@ let replicaHealthy = true;
 let lastLagCheck = 0;
 
 function getReplicaPool(): Pool | null {
+  // Integration tests run against a single container — never route reads to a replica.
+  if (process.env.TEST_DATABASE_URL) return null;
   const url = process.env.DATABASE_REPLICA_URL;
   if (!url) return null;
   if (!replicaPool) {

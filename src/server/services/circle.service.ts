@@ -39,11 +39,12 @@ export const ngnToUsdc = async (ngn: number) => {
 export async function createCircle(creatorId: string, input: CreateCircleInput): Promise<Circle> {
   const id = randomUUID();
   const now = new Date();
+  const contributionUsdc = await ngnToUsdc(input.contributionNgn);
   const circle: Circle = {
     id,
     name: input.name,
     creatorId,
-    contributionUsdc: ngnToUsdc(input.contributionNgn),
+    contributionUsdc,
     contributionNgn: input.contributionNgn,
     maxMembers: input.maxMembers,
     cycleFrequency: input.cycleFrequency,

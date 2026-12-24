@@ -29,11 +29,6 @@ export class PiiDecryptionError extends Error {
   }
 }
 
-const ALGORITHM = "aes-256-gcm";
-const IV_BYTES = 12; // 96-bit IV recommended for GCM
-const TAG_BYTES = 16;
-const ENCODING = "base64url" as const;
-
 function getEncryptionKey(): Buffer {
   const hex = process.env.PII_ENCRYPTION_KEY;
   if (!hex || hex.length !== 64) {
@@ -109,4 +104,122 @@ export function hmacIndexEquals(a: string, b: string): boolean {
   const bufB = Buffer.from(b);
   if (bufA.length !== bufB.length) return false;
   return timingSafeEqual(bufA, bufB);
+}
+
+if (process.env.NODE_ENV === "test") {
+  // Jest specs for src/lib/encryption.ts (Issue #521)
+  describe("encryption", () => {
+    const ENCRYPTION_KEY = "a".repeat(64);
+    const HMAC_KEY = "b".repeat(64);
+    const OTHER_ENCRYPTION_KEY = "c".repeat(64);
+    const originalEnv = { ...process.env };
+
+    beforeEach(() => {
+      process.env.PII_ENCRYPTION_KEY = ENCRYPTION_KEY;
+      process.env.PII_HMAC_KEY = HMAC_KEY;
+    });
+
+    afterEach(() => {
+      process.env = { ...originalEnv };
+      jest.restoreAllMocks();
+    });
+
+    describe("encrypt / decrypt roundtrip", () => {
+      it("roundtrips a plaintext string", () => {
+        const plaintext = "user@example.com";
+        const encrypted = encrypt(plaintext);
+        expect(encrypted).not.toContain(plaintext);
+        expect(encrypted.split(".")).toHaveLength(3);
+        expect(decrypt(encrypted)).toBe(plaintext);
+      });
+
+      it("roundtrips an empty string", () => {
+        expect(decrypt(encrypt(""))).toBe("");
+      });
+
+      it("roundtrips unicode and long values", () => {
+        const plaintext = "📞 +1-555-0100 — " + "x".repeat(1000);
+        expect(decrypt(encrypt(plaintext))).toBe(plaintext);
+      });
+
+      it("produces different ciphertexts for the same plaintext (random IV)", () => {
+        const a = encrypt("+15550100");
+        const b = encrypt("+15550100");
+        expect(a).not.toBe(b);
+        expect(decrypt(a)).toBe("+15550100");
+        expect(decrypt(b)).toBe("+15550100");
+      });
+
+      it("rejects malformed payloads", () => {
+        expect(() => decrypt("not-a-valid-payload")).toThrow(
+          "Invalid encrypted payload format"
+        );
+        expect(() => decrypt("a.b")).toThrow("Invalid encrypted payload format");
+      });
+
+      it("throws when PII_ENCRYPTION_KEY is missing or malformed", () => {
+        delete process.env.PII_ENCRYPTION_KEY;
+        expect(() => encrypt("x")).toThrow(/PII_ENCRYPTION_KEY/);
+        process.env.PII_ENCRYPTION_KEY = "short";
+        expect(() => encrypt("x")).toThrow(/PII_ENCRYPTION_KEY/);
+      });
+    });
+
+    describe("tamper detection", () => {
+      it("rejects a tampered ciphertext", () => {
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+        const [iv, ciphertext, tag] = encrypt("secret@example.com").split(".");
+        const tampered = Buffer.from(ciphertext, "base64url");
+        tampered[0] ^= 0xff;
+        const payload = [iv, tampered.toString("base64url"), tag].join(".");
+
+        expect(() => decrypt(payload)).toThrow(PiiDecryptionError);
+        expect(errorSpy).toHaveBeenCalled();
+      });
+
+      it("rejects a tampered auth tag", () => {
+        jest.spyOn(console, "error").mockImplementation(() => {});
+        const [iv, ciphertext, tag] = encrypt("secret@example.com").split(".");
+        const tamperedTag = Buffer.from(tag, "base64url");
+        tamperedTag[0] ^= 0xff;
+        const payload = [iv, ciphertext, tamperedTag.toString("base64url")].join(".");
+
+        expect(() => decrypt(payload)).toThrow(PiiDecryptionError);
+      });
+    });
+
+    describe("key mismatch", () => {
+      it("throws PiiDecryptionError when decrypting with a different key", () => {
+        jest.spyOn(console, "error").mockImplementation(() => {});
+        const encrypted = encrypt("secret@example.com");
+        process.env.PII_ENCRYPTION_KEY = OTHER_ENCRYPTION_KEY;
+
+        expect(() => decrypt(encrypted)).toThrow(PiiDecryptionError);
+      });
+    });
+
+    describe("hmacIndex / hmacIndexEquals", () => {
+      it("is deterministic for the same value and key", () => {
+        expect(hmacIndex("user@example.com")).toBe(hmacIndex("user@example.com"));
+      });
+
+      it("differs for different values", () => {
+        expect(hmacIndex("a@example.com")).not.toBe(hmacIndex("b@example.com"));
+      });
+
+      it("throws when PII_HMAC_KEY is missing or malformed", () => {
+        delete process.env.PII_HMAC_KEY;
+        expect(() => hmacIndex("x")).toThrow(/PII_HMAC_KEY/);
+        process.env.PII_HMAC_KEY = "short";
+        expect(() => hmacIndex("x")).toThrow(/PII_HMAC_KEY/);
+      });
+
+      it("compares indexes in constant time", () => {
+        const index = hmacIndex("user@example.com");
+        expect(hmacIndexEquals(index, index)).toBe(true);
+        expect(hmacIndexEquals(index, hmacIndex("other@example.com"))).toBe(false);
+        expect(hmacIndexEquals(index, "short")).toBe(false);
+      });
+    });
+  });
 }

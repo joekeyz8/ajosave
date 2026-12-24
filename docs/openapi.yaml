@@ -1131,3 +1131,40 @@ paths:
                   timestamp:
                     type: string
                     format: date-time
+
+# ─── Smoke test contract ───────────────────────────────────────────────────────
+# The smoke suite (tests/smoke/api-routes.smoke.test.ts) discovers every
+# `src/app/api/**/route.ts` handler automatically and resolves the expected
+# response schema from this document. Undocumented routes fall back to a
+# permissive envelope schema (`ApiSuccess` | `ApiError`), so new handlers are
+# covered without editing the suite.
+#
+# Conventions the suite relies on:
+#   * Path parameters (`[id]`, `[sessionId]`, ...) are substituted with fixture
+#     IDs before the request is issued.
+#   * Requests are authenticated with a session cookie obtained once per run
+#     (or `Authorization: Bearer <CRON_SECRET>` for `cronBearer` operations).
+#   * Every response must have status < 500 and match the schema declared for
+#     that status code (or the `default` response when present).
+x-smoke-test:
+  enabled: true
+  routeGlob: "src/app/api/**/route.ts"
+  specPath: "docs/openapi.yaml"
+  timeoutMs: 60000
+  concurrency: 8
+  auth:
+    scheme: sessionCookie
+    bootstrap:
+      - post: /auth/send-otp
+      - post: /auth/verify-otp
+  fixtures:
+    id: "00000000-0000-4000-8000-000000000001"
+    sessionId: "smoke-session-fixture"
+  fallbackSchema:
+    oneOf:
+      - $ref: "#/components/schemas/ApiSuccess"
+      - $ref: "#/components/schemas/ApiError"
+  assertions:
+    - statusLessThan: 500
+    - contentType: application/json
+    - schemaConformance: true
