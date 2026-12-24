@@ -1,5 +1,5 @@
 import logger from "@/lib/logger";
-import { query } from "@/lib/db";
+import { query, transaction } from "@/lib/db";
 import { getCircleById } from "./circle.service";
 import { notifyWaitlistSpotOpened } from "./notification.service";
 
@@ -7,6 +7,23 @@ export interface WaitlistStatus {
   isOnWaitlist: boolean;
   position: number | null;
 }
+
+export interface WaitlistEntry {
+  userId: string;
+  joinedAt: Date;
+  priority: number;
+  promotedAt: Date | null;
+  acceptanceExpiresAt: Date | null;
+}
+
+export interface WaitlistSlotStatus {
+  isPromoted: boolean;
+  acceptanceExpiresAt: Date | null;
+  isExpired: boolean;
+}
+
+/** Hours a promoted member has to accept an opened slot. */
+export const WAITLIST_ACCEPTANCE_WINDOW_HOURS = 24;
 
 /**
  * Add a user to a circle's waitlist if the circle is full.
@@ -128,17 +145,136 @@ export async function setWaitlistPriority(
 }
 
 /**
+ * List the waitlist for a circle in promotion order (priority DESC, then FIFO).
+ */
+export async function getWaitlistForCircle(circleId: string): Promise<WaitlistEntry[]> {
+  const { rows } = await query<{
+    user_id: string;
+    joined_at: Date;
+    priority: number | null;
+    promoted_at: Date | null;
+    acceptance_expires_at: Date | null;
+  }>(
+    `SELECT user_id, joined_at, priority, promoted_at, acceptance_expires_at
+     FROM circle_waitlist
+     WHERE circle_id = $1
+     ORDER BY priority DESC NULLS LAST, joined_at ASC`,
+    [circleId]
+  );
+  return rows.map((row) => ({
+    userId: row.user_id,
+    joinedAt: row.joined_at,
+    priority: row.priority ?? 0,
+    promotedAt: row.promoted_at,
+    acceptanceExpiresAt: row.acceptance_expires_at,
+  }));
+}
+
+/**
+ * Admin: reorder the waitlist by assigning explicit priorities in the given order.
+ * The first user in `orderedUserIds` gets the highest priority.
+ */
+export async function reorderWaitlist(circleId: string, orderedUserIds: string[]): Promise<void> {
+  await transaction(async (q) => {
+    const total = orderedUserIds.length;
+    for (let i = 0; i < total; i++) {
+      const userId = orderedUserIds[i];
+      const priority = total - i;
+      const { rowCount } = await q(
+        "UPDATE circle_waitlist SET priority = $3 WHERE circle_id = $1 AND user_id = $2",
+        [circleId, userId, priority]
+      );
+      if (!rowCount) {
+        throw new Error(`User ${userId} is not on the waitlist`);
+      }
+    }
+  });
+}
+
+/**
+ * Admin: remove a member from the waitlist (thin wrapper for admin flows).
+ */
+export async function adminRemoveFromWaitlist(circleId: string, userId: string): Promise<WaitlistStatus> {
+  return removeFromWaitlist(circleId, userId);
+}
+
+/**
+ * Get the acceptance-window status for a promoted waitlisted user.
+ */
+export async function getWaitlistSlotStatus(circleId: string, userId: string): Promise<WaitlistSlotStatus> {
+  const { rows } = await query<{ promoted_at: Date | null; acceptance_expires_at: Date | null }>(
+    "SELECT promoted_at, acceptance_expires_at FROM circle_waitlist WHERE circle_id = $1 AND user_id = $2",
+    [circleId, userId]
+  );
+  const row = rows[0];
+  if (!row || !row.promoted_at) {
+    return { isPromoted: false, acceptanceExpiresAt: null, isExpired: false };
+  }
+  const expiresAt = row.acceptance_expires_at;
+  const isExpired = expiresAt ? new Date(expiresAt).getTime() <= Date.now() : false;
+  return { isPromoted: true, acceptanceExpiresAt: expiresAt, isExpired };
+}
+
+/**
+ * Accept an opened slot within the 24-hour acceptance window.
+ * Adds the user as a pending member and removes them from the waitlist.
+ */
+export async function acceptWaitlistSlot(circleId: string, userId: string): Promise<void> {
+  const status = await getWaitlistSlotStatus(circleId, userId);
+  if (!status.isPromoted) {
+    throw new Error("No open slot to accept");
+  }
+  if (status.isExpired) {
+    throw new Error("Acceptance window has expired");
+  }
+
+  await transaction(async (q) => {
+    await q(
+      `INSERT INTO members (circle_id, user_id, status, joined_at)
+       VALUES ($1, $2, 'pending', NOW())
+       ON CONFLICT (circle_id, user_id) DO NOTHING`,
+      [circleId, userId]
+    );
+    await q(
+      "DELETE FROM circle_waitlist WHERE circle_id = $1 AND user_id = $2",
+      [circleId, userId]
+    );
+  });
+}
+
+/**
+ * Decline an opened slot (or let it lapse). Removes the user from the waitlist
+ * and promotes the next eligible member if a slot is still open.
+ */
+export async function declineWaitlistSlot(circleId: string, userId: string): Promise<string | null> {
+  await removeFromWaitlist(circleId, userId);
+  return promoteNextWaitlistMember(circleId);
+}
+
+/**
  * Promote the next eligible waitlisted user when a slot opens (Issue #434).
  * Selection and marking happen in one transaction with a row lock so two
  * concurrent exits can never promote the same user twice.
+ * Promoted users get a 24-hour acceptance window; expired promotions are
+ * skipped and cleared so the next member can be offered the slot.
  * Returns the promoted user ID, or null when the waitlist is empty.
  */
 export async function promoteNextWaitlistMember(circleId: string): Promise<string | null> {
   const userId = await transaction(async (q) => {
+    // Clear expired promotions so they no longer block the queue
+    await q(
+      `DELETE FROM circle_waitlist
+       WHERE circle_id = $1
+         AND promoted_at IS NOT NULL
+         AND acceptance_expires_at IS NOT NULL
+         AND acceptance_expires_at <= NOW()`,
+      [circleId]
+    );
+
     const { rows } = await q<{ user_id: string }>(
       `SELECT user_id FROM circle_waitlist
        WHERE circle_id = $1 AND promoted_at IS NULL
-       ORDER BY priority DESC, joined_at ASC
+       ORDER BY priority DESC NULLS LAST, joined_at ASC
        LIMIT 1
        FOR UPDATE SKIP LOCKED`,
       [circleId]
@@ -146,8 +282,11 @@ export async function promoteNextWaitlistMember(circleId: string): Promise<strin
     const next = rows[0]?.user_id ?? null;
     if (next) {
       await q(
-        "UPDATE circle_waitlist SET promoted_at = NOW() WHERE circle_id = $1 AND user_id = $2",
-        [circleId, next]
+        `UPDATE circle_waitlist
+         SET promoted_at = NOW(),
+             acceptance_expires_at = NOW() + ($3 || ' hours')::interval
+         WHERE circle_id = $1 AND user_id = $2`,
+        [circleId, next, WAITLIST_ACCEPTANCE_WINDOW_HOURS]
       );
     }
     return next;
@@ -157,6 +296,7 @@ export async function promoteNextWaitlistMember(circleId: string): Promise<strin
     const circle = await getCircleById(circleId);
     const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
     await notifyWaitlistSpotOpened(userId, circle?.name ?? "your circle", `${appUrl}/circles/${circleId}/join`);
+    logger.info({ circleId, userId }, "Waitlist slot opened with 24h acceptance window");
   }
   return userId;
 }

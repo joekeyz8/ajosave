@@ -4,6 +4,7 @@ import { query } from "@/lib/db";
 import { enqueueEvent } from "@/lib/outbox";
 import { serverConfig } from "@/server/config";
 import logger from "@/lib/logger";
+import { sendEmail } from "@/server/services/email.service";
 
 export interface Certificate {
   circleId: string;
@@ -246,6 +247,7 @@ export async function queueCertificatesForCircle(circleId: string): Promise<void
           [circleId, circleName, key, deriveCertificateTokenId(key, circleId), cyclesCompleted, totalSavedUsdc]
         );
         verifiedOnChain += 1;
+        await deliverCertificateToMember({ circleId, memberStellarKey: key });
         continue;
       }
 
@@ -301,4 +303,183 @@ export async function getCertificatesByUser(stellarPublicKey: string): Promise<C
     verificationUrl: buildVerificationUrl(r.tx_hash),
     issuedAt: r.issued_at,
   }));
+}
+
+/**
+ * Fetch a single certificate for a member by circle and Stellar public key.
+ * Returns null when no certificate has been issued yet.
+ */
+export async function getCertificateForMember(
+  circleId: string,
+  memberStellarKey: string
+): Promise<Certificate | null> {
+  const { rows } = await query<{
+    circle_id: string;
+    circle_name: string;
+    member_stellar_key: string;
+    token_id: string;
+    cycles_completed: number;
+    total_saved_usdc: string;
+    tx_hash: string | null;
+    issued_at: Date;
+  }>(
+    `SELECT circle_id, circle_name, member_stellar_key, token_id,
+            cycles_completed, total_saved_usdc, tx_hash, issued_at
+     FROM certificates
+     WHERE circle_id = $1 AND member_stellar_key = $2`,
+    [circleId, memberStellarKey]
+  );
+  if (rows.length === 0) return null;
+  const r = rows[0];
+  return {
+    circleId: r.circle_id,
+    circleName: r.circle_name,
+    memberAddress: r.member_stellar_key,
+    tokenId: r.token_id,
+    cyclesCompleted: r.cycles_completed,
+    totalSavedUsdc: r.total_saved_usdc,
+    txHash: r.tx_hash ?? "",
+    verificationUrl: buildVerificationUrl(r.tx_hash),
+    issuedAt: r.issued_at,
+  };
+}
+
+export interface CertificatePdfInput {
+  memberName: string;
+  circleName: string;
+  payoutAmount: string;
+  completionDate: Date;
+  verificationUrl: string | null;
+}
+
+/**
+ * Generate a completion certificate PDF containing the member name, circle
+ * name, payout amount, completion date, and a QR code linking to the on-chain
+ * verification URL. Returns the raw PDF bytes.
+ */
+export async function generateCertificatePdf(
+  input: CertificatePdfInput
+): Promise<Buffer> {
+  // Loaded lazily so the PDF/QR dependencies are only pulled in when a
+  // certificate is actually rendered.
+  const PDFDocument = (await import("pdfkit")).default;
+  const QRCode = await import("qrcode");
+
+  const doc = new PDFDocument({ size: "A4", layout: "landscape", margin: 50 });
+  const chunks: Buffer[] = [];
+  doc.on("data", (chunk: Buffer) => chunks.push(chunk));
+  const done = new Promise<Buffer>((resolve, reject) => {
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
+  });
+
+  const pageWidth = doc.page.width;
+  const pageHeight = doc.page.height;
+
+  doc
+    .fontSize(28)
+    .text("Certificate of Completion", 0, 80, { align: "center" });
+  doc.moveDown(1.5);
+  doc.fontSize(16).text("This certifies that", { align: "center" });
+  doc.moveDown(0.5);
+  doc.fontSize(24).text(input.memberName, { align: "center" });
+  doc.moveDown(0.5);
+  doc.fontSize(16).text("has successfully completed the circle", { align: "center" });
+  doc.moveDown(0.5);
+  doc.fontSize(20).text(input.circleName, { align: "center" });
+  doc.moveDown(1);
+  doc
+    .fontSize(14)
+    .text(`Payout amount: ${input.payoutAmount} USDC`, { align: "center" });
+  doc.text(
+    `Completion date: ${input.completionDate.toISOString().slice(0, 10)}`,
+    { align: "center" }
+  );
+
+  if (input.verificationUrl) {
+    const qrDataUrl = await QRCode.toDataURL(input.verificationUrl, {
+      margin: 1,
+      width: 160,
+    });
+    const qrBuffer = Buffer.from(qrDataUrl.split(",")[1], "base64");
+    const qrSize = 120;
+    doc.image(qrBuffer, (pageWidth - qrSize) / 2, pageHeight - qrSize - 60, {
+      width: qrSize,
+      height: qrSize,
+    });
+    doc
+      .fontSize(10)
+      .text("Scan to verify on-chain", 0, pageHeight - 50, { align: "center" });
+  }
+
+  doc.end();
+  return done;
+}
+
+/**
+ * Email a member their completion certificate PDF. Never throws — delivery
+ * failures are logged so they do not break the completion flow.
+ */
+export async function emailCertificate(params: {
+  to: string;
+  memberName: string;
+  circleName: string;
+  pdf: Buffer;
+}): Promise<boolean> {
+  try {
+    await sendEmail({
+      to: params.to,
+      subject: `Your completion certificate for ${params.circleName}`,
+      html: `<p>Hi ${params.memberName},</p><p>Congratulations on completing <strong>${params.circleName}</strong>. Your completion certificate is attached.</p>`,
+      attachments: [
+        {
+          filename: `certificate-${params.circleName.replace(/\s+/g, "-").toLowerCase()}.pdf`,
+          content: params.pdf,
+          contentType: "application/pdf",
+        },
+      ],
+    });
+    return true;
+  } catch (err) {
+    logger.error({ err, to: params.to }, "failed to email certificate");
+    return false;
+  }
+}
+
+/**
+ * Generate and email a certificate for a single member. Looks up the member's
+ * name and email from the users table. Never throws.
+ */
+export async function deliverCertificateToMember(params: {
+  circleId: string;
+  memberStellarKey: string;
+}): Promise<void> {
+  try {
+    const cert = await getCertificateForMember(params.circleId, params.memberStellarKey);
+    if (!cert) return;
+
+    const userRes = await query<{ name: string | null; email: string | null }>(
+      `SELECT name, email FROM users WHERE stellar_public_key = $1`,
+      [params.memberStellarKey]
+    );
+    const user = userRes.rows[0];
+    if (!user?.email) return;
+
+    const pdf = await generateCertificatePdf({
+      memberName: user.name ?? params.memberStellarKey,
+      circleName: cert.circleName,
+      payoutAmount: cert.totalSavedUsdc,
+      completionDate: cert.issuedAt,
+      verificationUrl: cert.verificationUrl,
+    });
+
+    await emailCertificate({
+      to: user.email,
+      memberName: user.name ?? "Member",
+      circleName: cert.circleName,
+      pdf,
+    });
+  } catch (err) {
+    logger.error({ err, ...params }, "failed to deliver certificate to member");
+  }
 }

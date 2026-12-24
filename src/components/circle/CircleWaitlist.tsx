@@ -15,6 +15,20 @@ interface Props {
 /** Poll interval in milliseconds (30 s) for real-time position updates. */
 const POLL_INTERVAL_MS = 30_000;
 
+/** Window (in hours) a member has to accept a slot once offered. */
+const ACCEPT_WINDOW_HOURS = 24;
+
+/** Formats a remaining duration in ms as "HH:MM:SS". */
+function formatCountdown(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return [hours, minutes, seconds]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(":");
+}
+
 export function CircleWaitlist({
   circleId,
   circleName,
@@ -28,6 +42,8 @@ export function CircleWaitlist({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
+  const [slotOfferedAt, setSlotOfferedAt] = useState<number | null>(null);
+  const [now, setNow] = useState<number>(() => Date.now());
   const prevPositionRef = useRef<number | null>(initialPosition);
 
   // ─── Real-time position polling ───────────────────────────────────────────
@@ -43,10 +59,13 @@ export function CircleWaitlist({
       const wasOnWaitlist: boolean = json.data?.isOnWaitlist ?? false;
 
       if (!wasOnWaitlist) {
-        // User was moved off the waitlist — a spot opened
+        // User was moved off the waitlist — a spot opened and was offered to them
         setIsOnWaitlist(false);
         setPosition(null);
-        setNotification("🎉 A spot just opened! Refresh or join the circle now.");
+        setSlotOfferedAt((prev) => prev ?? Date.now());
+        setNotification(
+          "🎉 A spot just opened! Accept it within 24 hours to secure your place."
+        );
         router.refresh();
         return;
       }
@@ -70,6 +89,18 @@ export function CircleWaitlist({
     const id = setInterval(pollPosition, POLL_INTERVAL_MS);
     return () => clearInterval(id);
   }, [isOnWaitlist, pollPosition]);
+
+  // ─── 24-hour acceptance countdown ─────────────────────────────────────────
+  useEffect(() => {
+    if (slotOfferedAt === null) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [slotOfferedAt]);
+
+  const acceptDeadline =
+    slotOfferedAt !== null ? slotOfferedAt + ACCEPT_WINDOW_HOURS * 60 * 60 * 1000 : null;
+  const remainingMs = acceptDeadline !== null ? acceptDeadline - now : null;
+  const isOfferExpired = remainingMs !== null && remainingMs <= 0;
 
   // ─── Actions ──────────────────────────────────────────────────────────────
   const handleJoin = async () => {
@@ -97,11 +128,34 @@ export function CircleWaitlist({
     }
   };
 
+  const handleAcceptSlot = async () => {
+    setLoading(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const res = await fetch(`/api/circles/${circleId}/waitlist/accept`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error);
+
+      setSlotOfferedAt(null);
+      setNotification(null);
+      setSuccess(`You accepted the slot and joined ${circleName}!`);
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to accept the slot");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleLeave = async () => {
     setLoading(true);
     setError(null);
     setSuccess(null);
     setNotification(null);
+    setSlotOfferedAt(null);
     try {
       const res = await fetch(`/api/circles/${circleId}/waitlist`, {
         method: "DELETE",
@@ -154,6 +208,34 @@ export function CircleWaitlist({
         </div>
       )}
 
+      {slotOfferedAt !== null && remainingMs !== null && (
+        <div className={styles.statusBox} role="alert" aria-live="assertive">
+          <div className={styles.positionIndicator}>
+            <span className={styles.positionLabel}>Slot Available</span>
+            <span className={styles.positionNumber} aria-label="Time remaining to accept">
+              {isOfferExpired ? "Expired" : formatCountdown(remainingMs)}
+            </span>
+          </div>
+          <p className={styles.statusHelp}>
+            {isOfferExpired
+              ? "Your 24-hour window to accept this slot has expired."
+              : `A spot opened in ${circleName}. Accept within 24 hours to secure your place.`}
+          </p>
+          <div className={styles.actions}>
+            <Button
+              variant="accent"
+              className="btn--full"
+              onClick={handleAcceptSlot}
+              loading={loading}
+              disabled={loading || isOfferExpired}
+              aria-label={`Accept the open slot in ${circleName}`}
+            >
+              Accept Slot
+            </Button>
+          </div>
+        </div>
+      )}
+
       {notification && (
         <div className={styles.notification} role="status" aria-live="assertive">
           {notification}
@@ -171,7 +253,7 @@ export function CircleWaitlist({
       )}
 
       <div className={styles.actions}>
-        {isOnWaitlist ? (
+        {slotOfferedAt !== null ? null : isOnWaitlist ? (
           <Button
             variant="ghost"
             className="btn--full"
