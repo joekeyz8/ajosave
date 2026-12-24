@@ -27,6 +27,8 @@ import { useEffect, useRef, useState } from "react";
 
 const CACHE_PREFIX = "ajosave:cache:v1:";
 const DEFAULT_TTL_MS = 5 * 60 * 1000; // 5 minutes
+/** Cached entries older than this are discarded entirely (issue #404). */
+export const CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 interface CacheEntry<T> {
   data: T;
@@ -38,6 +40,8 @@ interface UseOfflineCacheOptions {
   ttlMs?: number;
   /** When false the fetch is skipped entirely (useful for auth-gated data). */
   enabled?: boolean;
+  /** Entries older than this are invalidated and never served. Default: 24 h. */
+  maxAgeMs?: number;
 }
 
 interface UseOfflineCacheResult<T> {
@@ -47,6 +51,8 @@ interface UseOfflineCacheResult<T> {
   isOffline: boolean;
   /** True when the displayed data is older than ttlMs. */
   isStale: boolean;
+  /** Unix ms timestamp of the data currently shown, or null. */
+  cachedAt: number | null;
   error: string | null;
   /** Force a fresh network fetch and update the cache. */
   refresh: () => void;
@@ -56,17 +62,22 @@ interface UseOfflineCacheResult<T> {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function readCache<T>(key: string): CacheEntry<T> | null {
+export function readCache<T>(key: string, maxAgeMs: number = CACHE_MAX_AGE_MS): CacheEntry<T> | null {
   try {
     const raw = localStorage.getItem(CACHE_PREFIX + key);
     if (!raw) return null;
-    return JSON.parse(raw) as CacheEntry<T>;
+    const entry = JSON.parse(raw) as CacheEntry<T>;
+    if (!entry || typeof entry.cachedAt !== "number" || Date.now() - entry.cachedAt > maxAgeMs) {
+      localStorage.removeItem(CACHE_PREFIX + key);
+      return null;
+    }
+    return entry;
   } catch {
     return null;
   }
 }
 
-function writeCache<T>(key: string, data: T): void {
+export function writeCache<T>(key: string, data: T): void {
   try {
     const entry: CacheEntry<T> = { data, cachedAt: Date.now() };
     localStorage.setItem(CACHE_PREFIX + key, JSON.stringify(entry));
@@ -88,13 +99,14 @@ export function useOfflineCache<T>(
   cacheKey: string,
   options: UseOfflineCacheOptions = {},
 ): UseOfflineCacheResult<T> {
-  const { ttlMs = DEFAULT_TTL_MS, enabled = true } = options;
+  const { ttlMs = DEFAULT_TTL_MS, enabled = true, maxAgeMs = CACHE_MAX_AGE_MS } = options;
 
   const [data, setData] = useState<T | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isOffline, setIsOffline] = useState(false);
   const [isStale, setIsStale] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cachedAt, setCachedAt] = useState<number | null>(null);
   const [fetchTick, setFetchTick] = useState(0);
 
   const mountedRef = useRef(true);
@@ -112,9 +124,10 @@ export function useOfflineCache<T>(
     let cancelled = false;
 
     // 1. Serve cached data immediately (cache-first paint).
-    const cached = readCache<T>(cacheKey);
+    const cached = readCache<T>(cacheKey, maxAgeMs);
     if (cached) {
       setData(cached.data);
+      setCachedAt(cached.cachedAt);
       setIsStale(isCacheStale(cached, ttlMs));
       setIsLoading(false); // Don't block render – show cached data right away.
     }
@@ -131,6 +144,7 @@ export function useOfflineCache<T>(
         if (cancelled || !mountedRef.current) return;
         writeCache(cacheKey, fresh);
         setData(fresh);
+        setCachedAt(Date.now());
         setIsOffline(false);
         setIsStale(false);
         setError(null);
@@ -151,9 +165,9 @@ export function useOfflineCache<T>(
       });
 
     return () => { cancelled = true; };
-  }, [url, cacheKey, ttlMs, enabled, fetchTick]);
+  }, [url, cacheKey, ttlMs, maxAgeMs, enabled, fetchTick]);
 
   const refresh = () => setFetchTick((t) => t + 1);
 
-  return { data, isLoading, isOffline, isStale, error, refresh };
+  return { data, isLoading, isOffline, isStale, cachedAt, error, refresh };
 }

@@ -216,3 +216,13 @@ describe('useRealtimeUpdates', () => {
     });
   });
 });
+describe("isAuthError (issue #405)", () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { isAuthError } = require("../useRealtimeUpdates");
+  it("detects 401 / expired-token errors", () => {
+    expect(isAuthError({ message: "Unauthorized" })).toBe(true);
+    expect(isAuthError({ message: "xhr poll error", data: { status: 401 } })).toBe(true);
+    expect(isAuthError({ message: "jwt expired" })).toBe(true);
+    expect(isAuthError({ message: "timeout" })).toBe(false);
+  });
+});

@@ -5,6 +5,7 @@ import type { PayoutHistoryRow } from "@/server/services/payout.service";
 import { formatDate } from "@/lib/date-formatting";
 import { getStellarTxExplorerUrl } from "@/lib/stellar";
 import { useLocale } from "next-intl";
+import { useDisplayCurrency } from "@/hooks/useDisplayCurrency";
 import styles from "./PayoutHistory.module.css";
 
 interface Props {
@@ -14,6 +15,7 @@ interface Props {
 
 export function PayoutHistory({ circleId, initialPayouts }: Props) {
   const locale = useLocale();
+  const { formatUsdc, settlementToken } = useDisplayCurrency();
   const [payouts, setPayouts] = useState<PayoutHistoryRow[] | null>(initialPayouts ?? null);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,7 +59,7 @@ export function PayoutHistory({ circleId, initialPayouts }: Props) {
           <tr>
             <th>Cycle</th>
             <th>Recipient</th>
-            <th>Amount (USDC)</th>
+            <th>Amount ({settlementToken})</th>
             <th>Date</th>
             <th>Tx Hash</th>
           </tr>
@@ -67,7 +69,7 @@ export function PayoutHistory({ circleId, initialPayouts }: Props) {
             <tr key={p.id}>
               <td>{p.cycleNumber}</td>
               <td>{p.recipientName}</td>
-              <td>{parseFloat(p.amountUsdc).toFixed(2)}</td>
+              <td>{formatUsdc(p.amountUsdc, locale)}</td>
               <td>{formatDate(new Date(p.paidAt), locale)}</td>
               <td>
                 {p.txHash ? (
