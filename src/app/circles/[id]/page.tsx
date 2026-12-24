@@ -13,7 +13,8 @@ import { PayoutCountdown } from "@/components/circle/PayoutCountdown";
 import { PayoutHistory } from "@/components/circle/PayoutHistory";
 import { ContributionHistory } from "@/components/circle/ContributionHistory";
 import { CircleAdminTab } from "@/components/circle/CircleAdminTab";
-import { getCurrencySymbol, SupportedCurrency } from "@/lib/currency";
+import { getCurrencySymbol, formatCurrency, SupportedCurrency } from "@/lib/currency";
+import { GracePeriodCountdown } from "@/components/circle/GracePeriodCountdown";
 import { format } from "date-fns";
 import type { Metadata } from "next";
 import { LazyCircleChat } from "@/components/circle/LazyCircleChat";
@@ -120,7 +121,17 @@ export default async function CircleDetailPage({ params }: Props) {
   const isCreator = userId === circle.creatorId;
   const isMember = members.some((m) => m.userId === userId);
   const isActiveMember = members.some((m) => m.userId === userId && m.status === "active");
-  const currencySymbol = getCurrencySymbol(circle.contributionCurrency as SupportedCurrency);
+  const contributionCurrency = circle.contributionCurrency as SupportedCurrency;
+  const currencySymbol = getCurrencySymbol(contributionCurrency);
+  const formattedContribution = formatCurrency(circle.contributionFiat, contributionCurrency);
+
+  // Load grace period state for the current user (#570)
+  let gracePeriod: { inGracePeriod: boolean; gracePeriodEndsAt: string | null } | null = null;
+  if (userId && isMember) {
+    const { getMemberGracePeriodStatus } = await import("@/server/services/circle.service");
+    gracePeriod = await getMemberGracePeriodStatus(circle.id, userId);
+  }
+=======
 
   const isFull = members.length >= circle.maxMembers;
 
@@ -190,12 +201,20 @@ export default async function CircleDetailPage({ params }: Props) {
           )}
         </div>
 
+        {gracePeriod?.inGracePeriod && gracePeriod.gracePeriodEndsAt && (
+          <div style={{ marginBottom: "var(--space-6)" }}>
+            <GracePeriodCountdown gracePeriodEndsAt={gracePeriod.gracePeriodEndsAt} />
+          </div>
+        )}
+
         {isActiveMember && circle.status === "active" && (
           <div style={{ marginBottom: "var(--space-6)" }}>
             <ContributeButton
               circleId={circle.id}
               circleName={circle.name}
               amountNgn={circle.contributionFiat}
+              amount={circle.contributionFiat}
+              currency={contributionCurrency}
               cycleFrequency={circle.cycleFrequency}
               currentCycle={circle.currentCycle}
             />
@@ -263,8 +282,7 @@ export default async function CircleDetailPage({ params }: Props) {
               <div className={styles.detailRow}>
                 <dt>Contribution</dt>
                 <dd>
-                  {currencySymbol}
-                  {circle.contributionFiat.toLocaleString()} / {circle.cycleFrequency}
+                  {formattedContribution} / {circle.cycleFrequency}
                 </dd>
               </div>
               <div className={styles.detailRow}>
@@ -305,10 +323,10 @@ export default async function CircleDetailPage({ params }: Props) {
           </SectionErrorBoundary>
         </div>
 
-        {isAdmin && (
+        {(isAdmin || isCreator) && (
           <div className="card" style={{ marginTop: "var(--space-6)" }}>
             <h2 className={styles.sectionTitle}>Admin: Circle Management</h2>
-            <CircleAdminTab circle={circle} />
+            <CircleAdminTab circle={circle} gracePeriod={gracePeriod} />
           </div>
         )}
 

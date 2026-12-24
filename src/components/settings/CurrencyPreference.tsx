@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react';
+import {
+  DISPLAY_CURRENCIES,
+  isDisplayCurrency,
+  type DisplayCurrency,
+} from '../../lib/currency';
 
-export type DisplayCurrency = 'NGN' | 'USD' | 'GBP';
+export type { DisplayCurrency };
 
-const CURRENCIES: DisplayCurrency[] = ['NGN', 'USD', 'GBP'];
+const CURRENCIES: DisplayCurrency[] = DISPLAY_CURRENCIES;
 
 const STORAGE_KEY = 'display_currency';
 
@@ -19,7 +24,7 @@ interface CurrencyPreferenceProps {
 function readStoredCurrency(): DisplayCurrency {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored === 'NGN' || stored === 'USD' || stored === 'GBP') {
+    if (isDisplayCurrency(stored)) {
       return stored;
     }
   } catch {
@@ -51,7 +56,7 @@ export default function CurrencyPreference({ value, onChange }: CurrencyPreferen
     setLoading(true);
     setError(null);
 
-    fetch(`/api/fx/rate?from=NGN&to=${currency}`)
+    fetch(`/api/fx/rate?from=NGN&to=${encodeURIComponent(currency)}`)
       .then((res) => {
         if (!res.ok) {
           throw new Error('Failed to load FX rate');
@@ -80,6 +85,7 @@ export default function CurrencyPreference({ value, onChange }: CurrencyPreferen
   }, [currency]);
 
   const handleSelect = (next: DisplayCurrency) => {
+    if (!isDisplayCurrency(next)) return;
     setCurrency(next);
     try {
       localStorage.setItem(STORAGE_KEY, next);
