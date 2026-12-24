@@ -23,6 +23,16 @@ ignore:
   - "src/app/**/error.tsx"
   - "scripts/**"
   - "migrations/**"
+  # Generated files (mirrors coveragePathIgnorePatterns in jest.config.js)
+  - "src/**/*.generated.ts"
+  - "src/**/*.generated.tsx"
+  - "src/**/generated/**"
+  - "src/generated/**"
+  - "**/__generated__/**"
+  - "src/**/*.d.ts.map"
+  - "coverage/**"
+  - ".next/**"
+  - "dist/**"
 
 # Per-area coverage ownership (see docs/coverage-ownership.md and .github/CODEOWNERS).
 # Each component gets its own project status so a drop in a critical area cannot
@@ -87,3 +97,21 @@ component_management:
       paths:
         - src/components/**
         - src/hooks/**
+    - component_id: server-services
+      name: Server services
+      paths:
+        - src/server/services/**
+      statuses:
+        - type: project
+          target: 70%
+          threshold: 2%
+          if_not_found: success
+    - component_id: lib
+      name: Shared library
+      paths:
+        - src/lib/**
+      statuses:
+        - type: project
+          target: 80%
+          threshold: 2%
+          if_not_found: success
