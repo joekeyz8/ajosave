@@ -64,17 +64,46 @@ the [principle of least privilege](https://docs.github.com/en/actions/security-g
 
 ---
 
-## Third-Party Actions Pinning
+## Actions Pinning Policy (All Actions)
 
-All third-party (non-`actions/*` / non-`github/*`) Actions must be pinned to a
-full 40-character commit SHA to prevent unexpected code execution from a
-tag re-assignment. This is enforced by the `actions-pin-check` job in
-[`dependency-policy.yml`](.github/workflows/dependency-policy.yml).
+**Every** `uses:` reference in every workflow file — including first-party
+`actions/*` and `github/*` Actions — must be pinned to a full 40-character
+commit SHA. Mutable version tags such as `@v4` or `@main` can be re-pointed to
+different code at any time; if an upstream Action (or its tag) is compromised,
+a tag-based reference silently executes the attacker's code in CI with the
+workflow's token permissions. A commit SHA is immutable, so pinning removes
+that supply-chain vector.
 
-Example of correct pinning:
+This is enforced by the `actions-pin-check` job in
+[`dependency-policy.yml`](.github/workflows/dependency-policy.yml), which fails
+the build if any `uses:` is not pinned to a 40-character SHA.
+
+Required format — keep the human-readable version as a trailing comment:
+
 ```yaml
 uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 ```
+
+### Resolving a SHA
+
+```bash
+# Resolve the commit SHA for a tag (e.g. v4.2.2)
+git ls-remote --tags https://github.com/actions/checkout.git 'refs/tags/v4.2.2^{}'
+# or, with the GitHub CLI
+gh api repos/actions/checkout/git/ref/tags/v4.2.2 --jq '.object.sha'
+```
+
+Use the commit SHA (the peeled `^{}` object for annotated tags), not the tag
+object SHA, and record the tag name in the trailing comment.
+
+### Keeping SHAs Current
+
+[`.github/dependabot.yml`](.github/dependabot.yml) enables the
+`github-actions` ecosystem for the repository root. Dependabot opens a PR
+whenever a pinned Action publishes a new release, bumping the SHA and updating
+the `# vN` comment. Review and merge those PRs like any other dependency
+update — do not hand-edit SHAs except when adding a new Action.
 
 ---
 

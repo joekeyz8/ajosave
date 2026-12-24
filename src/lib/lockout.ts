@@ -183,3 +183,17 @@ export async function adminUnlockAccount(phone: string): Promise<void> {
     redis.del(`lockout_count:${phone}`),
   ]);
 }
+
+/**
+ * Test-only helper: simulates the expiry of an active lockout by removing the
+ * lockout flag while leaving the cumulative lockout counter intact.
+ * Used by the E2E lockout spec to avoid waiting for the real TTL.
+ * Throws unless NODE_ENV is "test" or "development".
+ */
+export async function expireLockoutForTesting(phone: string): Promise<void> {
+  if (process.env.NODE_ENV !== "test" && process.env.NODE_ENV !== "development") {
+    throw new Error("expireLockoutForTesting is only available in test/development environments");
+  }
+  const redis = await getRedis();
+  await redis.del(`lockout:${phone}`);
+}

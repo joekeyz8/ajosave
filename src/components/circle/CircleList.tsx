@@ -3,8 +3,10 @@
 import { useCirclesQuery } from "@/hooks/useCirclesQuery";
 import { usePagination } from "@/hooks/usePagination";
 import { hasActiveCircleFilters } from "@/lib/circleFilters";
+import { CircleSearchSuggestions } from "@/components/circle/CircleSearchSuggestions";
 import { CircleCard } from "@/components/circle/CircleCard";
 import { CircleCardSkeleton } from "@/components/circle/CircleCardSkeleton";
+import { CircleSearchSuggestions } from "@/components/circle/CircleSearchSuggestions";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Pagination } from "@/components/ui/Pagination";
 import type { CircleFilters, Member } from "@/types";
@@ -20,6 +22,11 @@ export const CIRCLE_PAGE_SIZE = 10;
 interface CircleListProps {
   /** Active discovery filters (read from URL by the parent page). */
   filters: CircleFilters;
+  /**
+   * Called when the user clicks a "Did you mean?" suggestion chip. The parent
+   * is expected to update the search input and re-trigger the search.
+   */
+  onSuggestionSelect?: (suggestion: string) => void;
 }
 
 /**
@@ -30,8 +37,8 @@ interface CircleListProps {
  * then swap in real cards once data arrives. Because skeletons and cards
  * share the exact same grid, the swap produces no layout shift or flicker.
  */
-export function CircleList({ filters }: CircleListProps) {
-  const { circles, isLoading, error, refresh } = useCirclesQuery(filters);
+export function CircleList({ filters, onSuggestionSelect }: CircleListProps) {
+  const { circles, isLoading, error, refresh, suggestions } = useCirclesQuery(filters);
   const {
     items,
     page,
@@ -65,13 +72,24 @@ export function CircleList({ filters }: CircleListProps) {
   // ── Empty: meaningful state with illustration + CTAs ───────────────────────
   if (circles.length === 0) {
     if (hasActiveCircleFilters(filters)) {
+      const search = filters.search?.trim() ?? "";
+      const showSuggestions = search.length > 3 && suggestions.length > 0;
+
       return (
-        <EmptyState
-          illustration="search"
-          title="No circles match your filters"
-          description="Try widening your search or clear the filters to see all open circles."
-          ctas={[{ label: "Browse Circles", href: "/circles", variant: "primary" }]}
-        />
+        <div>
+          <EmptyState
+            illustration="search"
+            title="No circles match your filters"
+            description="Try widening your search or clear the filters to see all open circles."
+            ctas={[{ label: "Browse Circles", href: "/circles", variant: "primary" }]}
+          />
+          {showSuggestions && (
+            <CircleSearchSuggestions
+              suggestions={suggestions}
+              onSelect={onSuggestionSelect}
+            />
+          )}
+        </div>
       );
     }
 
