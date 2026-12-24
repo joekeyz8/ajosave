@@ -274,7 +274,276 @@
   font-weight: 500;
 }
 
+/* Notification preferences matrix */
+
+.prefNote {
+  padding: 1rem 1.25rem;
+  margin-bottom: 1.5rem;
+  border-radius: 8px;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-subtle);
+  border-left: 3px solid var(--color-brand-primary);
+  font-size: 0.9375rem;
+  color: var(--color-text-secondary);
+  line-height: 1.6;
+}
+
+.prefNote strong {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.prefMatrixWrapper {
+  overflow-x: auto;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  background: var(--color-bg-elevated);
+}
+
+.prefMatrix {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 480px;
+}
+
+.prefMatrix th,
+.prefMatrix td {
+  padding: 1rem 1.25rem;
+  text-align: center;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.prefMatrix thead th {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  background: var(--color-bg-surface);
+}
+
+.prefMatrix thead th:first-child,
+.prefMatrix tbody th {
+  text-align: left;
+}
+
+.prefMatrix tbody th {
+  font-weight: 600;
+  color: var(--color-text-primary);
+  font-size: 0.9375rem;
+}
+
+.prefMatrix tbody tr:last-child th,
+.prefMatrix tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.prefCategoryDesc {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+}
+
+.prefCell {
+  vertical-align: middle;
+}
+
+.prefCell .toggle {
+  width: 48px;
+  height: 28px;
+}
+
+.prefCell .slider {
+  border-radius: 28px;
+}
+
+.prefCell .slider:before {
+  height: 20px;
+  width: 20px;
+  left: 4px;
+  bottom: 4px;
+}
+
+.prefCell .toggle input:checked + .slider:before {
+  transform: translateX(20px);
+}
+
+.prefCell .toggle input:focus-visible + .slider {
+  outline: 2px solid var(--color-brand-primary);
+  outline-offset: 2px;
+}
+
+/* Session management */
+
+.sessionList {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.sessionItem {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1.5rem;
+  padding: 1.25rem 1.5rem;
+  background: var(--color-bg-elevated);
+  border-radius: 8px;
+  border: 1px solid var(--color-border-subtle);
+}
+
+.sessionItem.current {
+  border-color: var(--color-brand-primary);
+}
+
+.sessionInfo {
+  flex: 1;
+  min-width: 0;
+}
+
+.sessionHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.sessionDevice {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.currentBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.625rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  background: rgba(34, 197, 94, 0.12);
+  color: var(--color-success);
+  border: 1px solid rgba(34, 197, 94, 0.3);
+}
+
+.sessionMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  font-size: 0.875rem;
+  color: var(--color-text-secondary);
+  line-height: 1.6;
+}
+
+.sessionMetaLabel {
+  color: var(--color-text-muted);
+  margin-right: 0.25rem;
+}
+
+.sessionActions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.revokeButton {
+  padding: 0.5rem 1rem;
+  border-radius: 6px;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  background: transparent;
+  color: var(--color-error);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.revokeButton:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: var(--color-error);
+}
+
+.revokeButton:focus-visible {
+  outline: 2px solid var(--color-error);
+  outline-offset: 2px;
+}
+
+.revokeButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dangerButton {
+  padding: 0.75rem 1.25rem;
+  border-radius: 8px;
+  border: 1px solid var(--color-error);
+  background: var(--color-error);
+  color: #fff;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.2s ease, background-color 0.2s ease;
+}
+
+.dangerButton:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.dangerButton:focus-visible {
+  outline: 2px solid var(--color-error);
+  outline-offset: 2px;
+}
+
+.dangerButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sessionToolbar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+.emptyState {
+  padding: 2rem 1.5rem;
+  text-align: center;
+  color: var(--color-text-secondary);
+  font-size: 0.9375rem;
+  background: var(--color-bg-elevated);
+  border-radius: 8px;
+  border: 1px dashed var(--color-border);
+}
+
 @media (max-width: 768px) {
+  .sessionItem {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .sessionActions {
+    justify-content: flex-end;
+  }
+
+  .sessionToolbar {
+    justify-content: stretch;
+  }
+
+  .sessionToolbar .dangerButton {
+    width: 100%;
+  }
+}
+
+@media (max-width: 768px) {
+=======
   .content {
     padding: 2rem 1.5rem;
   }

@@ -40,6 +40,32 @@ interface UserDetails {
   payoutRemindersEnabled: boolean;
 }
 
+export type NotificationChannel = "sms" | "email" | "push";
+
+export interface NotificationChannelPreferences {
+  sms: boolean;
+  email: boolean;
+  push: boolean;
+}
+
+export interface EffectiveNotificationChannelPreferences extends NotificationChannelPreferences {
+  /** Whether the user has a phone number on file (SMS can only be delivered if true). */
+  smsAvailable: boolean;
+  /** Whether the user has an email address on file (email can only be delivered if true). */
+  emailAvailable: boolean;
+}
+
+/**
+ * Channels that are enabled by default for a user who has never opted in or out.
+ * Transactional notifications (payout alerts, contribution reminders) are always
+ * delivered on the channels the user has available; opt-in channels default to off.
+ */
+export const DEFAULT_NOTIFICATION_CHANNELS: NotificationChannelPreferences = {
+  sms: true,
+  email: true,
+  push: false,
+};
+
 async function getUserDetails(userId: string): Promise<UserDetails | null> {
   const { rows } = await query(
     "SELECT phone, email, display_name AS \"displayName\", sms_notifications_enabled AS \"smsNotificationsEnabled\", email_notifications_enabled AS \"emailNotificationsEnabled\", push_notifications_enabled AS \"pushNotificationsEnabled\", payout_reminders_enabled AS \"payoutRemindersEnabled\" FROM users WHERE id = $1",
@@ -186,6 +212,103 @@ export async function notifyPayoutProcessedPush(
   } catch (error) {
     logger.error(`Failed to send payout processed push to ${recipientUserId}:`, error);
   }
+}
+
+/**
+ * Read the per-channel notification preferences for a user.
+ * Falls back to DEFAULT_NOTIFICATION_CHANNELS for any channel that has not been set.
+ */
+export async function getNotificationChannelPreferences(
+  userId: string
+): Promise<NotificationChannelPreferences> {
+  const { rows } = await query(
+    "SELECT sms_notifications_enabled AS \"sms\", email_notifications_enabled AS \"email\", push_notifications_enabled AS \"push\" FROM users WHERE id = $1",
+    [userId]
+  );
+  const row = rows[0];
+  if (!row) return { ...DEFAULT_NOTIFICATION_CHANNELS };
+
+  return {
+    sms: row.sms ?? DEFAULT_NOTIFICATION_CHANNELS.sms,
+    email: row.email ?? DEFAULT_NOTIFICATION_CHANNELS.email,
+    push: row.push ?? DEFAULT_NOTIFICATION_CHANNELS.push,
+  };
+}
+
+/**
+ * Resolve the effective channel preferences for a user, taking into account
+ * whether the user has the contact details required to receive each channel.
+ */
+export async function getEffectiveNotificationChannelPreferences(
+  userId: string
+): Promise<EffectiveNotificationChannelPreferences> {
+  const userDetails = await getUserDetails(userId);
+  const prefs = await getNotificationChannelPreferences(userId);
+
+  const smsAvailable = Boolean(userDetails?.phone);
+  const emailAvailable = Boolean(userDetails?.email);
+
+  return {
+    sms: prefs.sms && smsAvailable,
+    email: prefs.email && emailAvailable,
+    push: prefs.push,
+    smsAvailable,
+    emailAvailable,
+  };
+}
+
+/**
+ * Update a single notification channel preference for a user.
+ * Used by the settings page to persist toggles immediately.
+ */
+export async function updateNotificationChannelPreference(
+  userId: string,
+  channel: NotificationChannel,
+  enabled: boolean
+): Promise<void> {
+  const column = {
+    sms: "sms_notifications_enabled",
+    email: "email_notifications_enabled",
+    push: "push_notifications_enabled",
+  }[channel];
+
+  if (!column) {
+    throw new Error(`Unknown notification channel: ${channel}`);
+  }
+
+  await query(`UPDATE users SET ${column} = $1 WHERE id = $2`, [enabled, userId]);
+}
+
+/**
+ * Update all notification channel preferences for a user in a single query.
+ */
+export async function updateNotificationChannelPreferences(
+  userId: string,
+  prefs: Partial<NotificationChannelPreferences>
+): Promise<void> {
+  const updates: string[] = [];
+  const values: unknown[] = [];
+
+  if (prefs.sms !== undefined) {
+    values.push(prefs.sms);
+    updates.push(`sms_notifications_enabled = $${values.length}`);
+  }
+  if (prefs.email !== undefined) {
+    values.push(prefs.email);
+    updates.push(`email_notifications_enabled = $${values.length}`);
+  }
+  if (prefs.push !== undefined) {
+    values.push(prefs.push);
+    updates.push(`push_notifications_enabled = $${values.length}`);
+  }
+
+  if (updates.length === 0) return;
+
+  values.push(userId);
+  await query(
+    `UPDATE users SET ${updates.join(", ")} WHERE id = $${values.length}`,
+    values
+  );
 }
 
 /**

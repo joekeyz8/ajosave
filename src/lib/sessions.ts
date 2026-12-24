@@ -219,6 +219,23 @@ export async function getSessionByTokenHash(tokenHash: string): Promise<Session 
 }
 
 /**
+ * Resolve the current session id from a request's bearer token (or cookie).
+ * Returns null when no token is present or the session no longer exists.
+ */
+export async function getCurrentSessionId(req: NextRequest): Promise<string | null> {
+  const authHeader = req.headers.get("authorization");
+  const bearer = authHeader?.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : null;
+  const cookieToken = req.cookies?.get("token")?.value ?? null;
+  const token = bearer || cookieToken;
+  if (!token) return null;
+
+  const session = await getSessionByTokenHash(hashToken(token));
+  return session?.id ?? null;
+}
+
+/**
  * Revoke a specific session
  */
 export async function revokeSession(sessionId: string, userId: string): Promise<boolean> {

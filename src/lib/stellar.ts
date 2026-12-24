@@ -52,6 +52,24 @@ export async function submitUsdcPayment(destination: string, amount: string): Pr
   });
 }
 
+/**
+ * Validate a Stellar public key (StrKey "G..." address).
+ * Requires 56 characters, a leading "G", and a valid CRC16-checksummed
+ * base32 StrKey payload (verified by decoding with the SDK).
+ */
+export function isValidStellarAddress(address: unknown): address is string {
+  if (typeof address !== "string") return false;
+  if (address.length !== 56 || !address.startsWith("G")) return false;
+  // StrKey payloads are uppercase base32 (A-Z, 2-7) after the version byte.
+  if (!/^G[A-Z2-7]{55}$/.test(address)) return false;
+  try {
+    Keypair.fromPublicKey(address);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function getUsdcBalance(publicKey: string): Promise<string> {
   try {
     const account = await stellarBreaker.execute(() => server.loadAccount(publicKey));

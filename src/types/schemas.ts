@@ -1,6 +1,64 @@
 import { z } from "zod";
 
 /**
+ * Stellar StrKey (G... public key) validation.
+ *
+ * A valid Stellar public key is a 56-character base32 string that starts with
+ * "G" and decodes to a 35-byte payload: 1 version byte (0x30 for ed25519 public
+ * keys), 32 key bytes, and a 2-byte CRC16-XModem checksum.
+ */
+const STELLAR_BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const STELLAR_PUBLIC_KEY_VERSION = 0x30;
+
+function crc16Xmodem(bytes: Uint8Array): number {
+  let crc = 0x0000;
+  for (const byte of bytes) {
+    crc ^= byte << 8;
+    for (let i = 0; i < 8; i++) {
+      crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc;
+}
+
+function base32Decode(input: string): Uint8Array | null {
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const char of input) {
+    const idx = STELLAR_BASE32_ALPHABET.indexOf(char);
+    if (idx === -1) return null;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((value >>> bits) & 0xff);
+    }
+  }
+  return new Uint8Array(out);
+}
+
+export function isValidStellarAddress(address: string): boolean {
+  if (typeof address !== "string" || address.length !== 56) return false;
+  if (!address.startsWith("G")) return false;
+  if (!/^[A-Z2-7]+$/.test(address)) return false;
+
+  const decoded = base32Decode(address);
+  if (!decoded || decoded.length !== 35) return false;
+  if (decoded[0] !== STELLAR_PUBLIC_KEY_VERSION) return false;
+
+  const payload = decoded.subarray(0, 33);
+  const checksum = decoded[33] | (decoded[34] << 8);
+  return crc16Xmodem(payload) === checksum;
+}
+
+export const stellarAddressSchema = z
+  .string({ invalid_type_error: "Stellar address must be a string" })
+  .refine(isValidStellarAddress, {
+    message: "Invalid Stellar address: must be a 56-character G... public key",
+  });
+
+/**
  * Bounds mirror the DB CHECK constraints added in migration
  * 1791300000000_circle-size-contribution-constraints.ts (issue #226 / #426).
  *
@@ -28,12 +86,19 @@ export const createCircleSchema = z.object({
   yieldStrategy: z.enum(["none", "blend"]).default("none"),
   penaltyPercent: z.number().int().min(0).max(100).default(10),
   templateId: z.string().max(60).optional(),
+  stellarAddress: stellarAddressSchema.optional(),
 });
 
 export const joinCircleSchema = z.object({
   circleId: z.string().uuid(),
-  stellarPublicKey: z.string().length(56, "Invalid Stellar public key"),
+  stellarPublicKey: stellarAddressSchema,
   token: z.string().optional(),
+});
+
+export const updateProfileSchema = z.object({
+  displayName: z.string().min(1, "Display name is required").max(80).optional(),
+  email: z.string().email("Invalid email address").optional(),
+  stellarAddress: stellarAddressSchema.optional(),
 });
 
 export const verifyOtpSchema = z.object({
@@ -55,6 +120,7 @@ export const themePreferenceSchema = z.enum(["light", "dark", "system"], {
 
 export type CreateCircleInput = z.infer<typeof createCircleSchema>;
 export type JoinCircleInput = z.infer<typeof joinCircleSchema>;
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
 export type VerifyOtpInput = z.infer<typeof verifyOtpSchema>;
 export type SendOtpInput = z.infer<typeof sendOtpSchema>;
 export type SmsPreferencesInput = z.infer<typeof smsPreferencesSchema>;

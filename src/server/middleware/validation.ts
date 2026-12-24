@@ -7,8 +7,9 @@ import type { ApiError } from "@/types";
  *
  * Parses and validates the JSON body, query string and route params against
  * zod schemas before the handler runs. Invalid input is rejected with a
- * consistent 400 `VALIDATION_ERROR` response listing each failing field, so
- * handlers only ever see typed, validated data.
+ * consistent 422 `VALIDATION_ERROR` response listing each failing field, so
+ * handlers only ever see typed, validated data. Malformed JSON and oversized
+ * payloads keep their 400 / 413 responses.
  *
  * Usage:
  *   export const POST = withValidation(
@@ -41,7 +42,7 @@ export interface FieldError {
 
 type RouteHandler = (_req: NextRequest, _ctx?: any) => Promise<NextResponse>;
 
-function invalid(error: string, details?: FieldError[], status = 400): NextResponse {
+function invalid(error: string, details?: FieldError[], status = 422): NextResponse {
   const body: ApiError & { details?: FieldError[] } = {
     success: false,
     error,
@@ -82,7 +83,7 @@ export function withValidation<S extends ValidationSchemas>(
     if (schemas.body) {
       const contentType = req.headers.get("content-type") ?? "";
       if (!contentType.toLowerCase().includes("application/json")) {
-        return invalid("Content-Type must be application/json");
+        return invalid("Content-Type must be application/json", undefined, 400);
       }
       const declared = Number(req.headers.get("content-length"));
       if (Number.isFinite(declared) && declared > maxBodyBytes) {
@@ -96,7 +97,7 @@ export function withValidation<S extends ValidationSchemas>(
       try {
         json = raw.length ? JSON.parse(raw) : undefined;
       } catch {
-        return invalid("Malformed JSON body");
+        return invalid("Malformed JSON body", undefined, 400);
       }
       const parsed = schemas.body.safeParse(json);
       if (parsed.success) input.body = parsed.data;
@@ -116,7 +117,7 @@ export function withValidation<S extends ValidationSchemas>(
       else errors.push(...formatIssues("params", parsed.error.issues));
     }
 
-    if (errors.length) return invalid("Invalid request input", errors);
+    if (errors.length) return invalid("Invalid request input", errors, 422);
     return handler(req, input, ctx);
   };
 }
