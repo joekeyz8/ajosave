@@ -338,7 +338,10 @@ export function CircleChat({
     [messages]
   );
 
-  useRealtimeUpdates({ circleId, onChatMessage: handleChatMessage });
+  const { isReconnecting } = useRealtimeUpdates({
+    circleId,
+    onChatMessage: handleChatMessage,
+  });
 
   const mutation = useMutation<CircleMessage, Error, string>({
     mutationFn: (content: string) => sendMessage(circleId, content),
@@ -410,6 +413,12 @@ export function CircleChat({
     <section className={styles.outerContainer} aria-label="Circle chat">
       <div className={[styles.chatColumn, threadMessage ? styles.chatColumnNarrow : ""].join(" ")}>
         <h2 className={styles.heading}>Circle Chat</h2>
+
+        {isReconnecting && (
+          <p role="status" aria-live="polite" className={styles.loading}>
+            Reconnecting…
+          </p>
+        )}
 
         {isLoading && (
           <div className={styles.loading} aria-busy="true" aria-live="polite">

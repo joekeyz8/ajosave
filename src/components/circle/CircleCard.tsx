@@ -3,6 +3,7 @@ import type { Circle, Member } from "@/types";
 import { CircleStatusBadge } from "@/components/ui/CircleStatusBadge";
 import { formatDate } from "@/lib/date-formatting";
 import { useLocale } from "next-intl";
+import { useDisplayCurrency } from "@/hooks/useDisplayCurrency";
 import styles from "./CircleCard.module.css";
 
 interface CircleCardProps {
@@ -13,6 +14,7 @@ interface CircleCardProps {
 
 export function CircleCard({ circle, members, showJoin = false }: CircleCardProps) {
   const locale = useLocale();
+  const { format } = useDisplayCurrency();
   const spotsLeft = circle.maxMembers - members.length;
 
   return (
@@ -23,7 +25,7 @@ export function CircleCard({ circle, members, showJoin = false }: CircleCardProp
       </div>
 
       <div className={styles.amount}>
-        ₦{circle.contributionNgn.toLocaleString("en-NG")}
+        {format(circle.contributionNgn)}
         <span className={styles.freq}>/ {circle.cycleFrequency}</span>
       </div>
 

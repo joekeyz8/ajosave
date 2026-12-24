@@ -1,4 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { formatLocaleCurrency } from '@/lib/locale-format';
+
+/** Settlement token symbol. Components must use this instead of a literal. */
+export const SETTLEMENT_TOKEN = 'USDC';
+/** Decimal places used for every USDC amount shown in the UI. */
+export const USDC_DECIMALS = 2;
+
+/**
+ * Format a USDC amount consistently, e.g. "1,234.50 USDC".
+ * Uses locale-format.ts locale rules for grouping and decimal separators.
+ */
+export function formatUsdcAmount(amount: number | string, locale?: string): string {
+  const n = typeof amount === 'string' ? parseFloat(amount) : amount;
+  if (!Number.isFinite(n)) return `— ${SETTLEMENT_TOKEN}`;
+  // Re-use locale-format's BCP 47 resolution by formatting as USD and
+  // swapping the symbol for the token code.
+  const formatted = formatLocaleCurrency(n, 'USD', { locale, display: 'code' });
+  return `${formatted.replace(/USD\s?/, '').trim()} ${SETTLEMENT_TOKEN}`;
+}
 
 export type DisplayCurrency = 'NGN' | 'USD' | 'GBP';
 
@@ -139,6 +158,11 @@ export function useDisplayCurrency() {
     [convertFromNgn, displayCurrency],
   );
 
+  const formatUsdc = useCallback(
+    (amount: number | string, locale?: string): string => formatUsdcAmount(amount, locale),
+    [],
+  );
+
   const fxTimestamp = fx.fetchedAt ? new Date(fx.fetchedAt) : null;
 
   return {
@@ -147,6 +171,8 @@ export function useDisplayCurrency() {
     rate,
     convertFromNgn,
     format,
+    formatUsdc,
+    settlementToken: SETTLEMENT_TOKEN,
     fxTimestamp,
     fxLoading: fx.loading,
     fxError: fx.error,

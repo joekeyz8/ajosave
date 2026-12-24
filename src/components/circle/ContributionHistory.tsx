@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatDate } from "@/lib/date-formatting";
 import { useLocale } from "next-intl";
+import { useDisplayCurrency } from "@/hooks/useDisplayCurrency";
 import styles from "./PayoutHistory.module.css";
 import type { ContributionRow } from "@/server/services/contribution.service";
 
@@ -24,6 +25,7 @@ const PAGE_SIZE = 20;
 
 export function ContributionHistory({ circleId, initialData, feeBumpEvents = [] }: Props) {
   const locale = useLocale();
+  const { formatUsdc, settlementToken } = useDisplayCurrency();
   const [rows, setRows] = useState<ContributionRow[] | null>(initialData?.data ?? null);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState<number | null>(initialData?.total ?? null);
@@ -124,7 +126,7 @@ export function ContributionHistory({ circleId, initialData, feeBumpEvents = [] 
             <tr>
               <th>Cycle</th>
               <th>Member</th>
-              <th>Amount (USDC)</th>
+              <th>Amount ({settlementToken})</th>
               <th>Date</th>
               <th>Status</th>
             </tr>
@@ -134,7 +136,7 @@ export function ContributionHistory({ circleId, initialData, feeBumpEvents = [] 
               <tr key={r.id}>
                 <td>{r.cycleNumber}</td>
                 <td>{r.memberName}</td>
-                <td>{parseFloat(r.amountUsdc).toFixed(2)}</td>
+                <td>{formatUsdc(r.amountUsdc, locale)}</td>
                 <td>{formatDate(new Date(r.createdAt), locale)}</td>
                 <td>{r.status}</td>
               </tr>

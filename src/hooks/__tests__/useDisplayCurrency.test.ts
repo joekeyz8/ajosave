@@ -214,3 +214,12 @@ describe('useDisplayCurrency', () => {
     });
   });
 });
+describe("formatUsdcAmount (issue #406)", () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { formatUsdcAmount, SETTLEMENT_TOKEN } = require("../useDisplayCurrency");
+  it("uses two decimals and the settlement token code", () => {
+    expect(formatUsdcAmount("1234.5")).toMatch(/1,234\.50 USDC$/);
+    expect(formatUsdcAmount(10)).toMatch(/10\.00 USDC$/);
+    expect(SETTLEMENT_TOKEN).toBe("USDC");
+  });
+});
