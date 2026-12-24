@@ -4,6 +4,13 @@ version = "0.0.1"
 edition = "2021"
 publish = false
 
+# Required: cargo-fuzz refuses to run against a manifest without this marker.
+[package.metadata]
+cargo-fuzz = true
+
+# Standalone workspace so the crate is not claimed by contracts/Cargo.toml.
+[workspace]
+
 [[bin]]
 name = "fuzz_contribute"
 path = "fuzz_targets/fuzz_contribute.rs"
@@ -36,7 +43,6 @@ doc = false
 
 [dependencies]
 libfuzzer-sys = "0.4"
-ajo = { path = ".." }
 
 [profile.release]
 # Optimise for coverage feedback; keep frame pointers for good stack traces.

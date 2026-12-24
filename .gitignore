@@ -64,6 +64,8 @@ report_sarif.sarif
 
 # ─── Rust / Soroban contract artefacts ────────────────────────────────────────
 contracts/target/
+contracts/ajo/fuzz/target/
+contracts/ajo/fuzz/artifacts/
 
 # ─── Misc ─────────────────────────────────────────────────────────────────────
 *.tgz
