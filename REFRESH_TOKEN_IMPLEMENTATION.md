@@ -16,6 +16,8 @@ This document describes the refresh token flow implementation for Ajosave, addre
 
 ✅ **Old refresh token invalidated on use** - Implemented via `revokeRefreshToken()` function with database tracking
 
+✅ **Refresh tokens bound to device fingerprint** - Implemented in `src/lib/refresh-tokens.ts` (opt-in, see [Token Binding](#7-token-binding-device-fingerprint))
+
 ## Architecture
 
 ### Token Types
@@ -45,13 +47,20 @@ CREATE TABLE refresh_tokens (
   token_hash VARCHAR(255) NOT NULL UNIQUE,
   expires_at TIMESTAMP NOT NULL,
   revoked_at TIMESTAMP,
+  device_fingerprint VARCHAR(255),
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX idx_refresh_tokens_user_id ON refresh_tokens(user_id);
 CREATE INDEX idx_refresh_tokens_expires_at ON refresh_tokens(expires_at);
 CREATE INDEX idx_refresh_tokens_revoked_at ON refresh_tokens(revoked_at);
+CREATE INDEX idx_refresh_tokens_device_fingerprint ON refresh_tokens(device_fingerprint);
 ```
+
+**Token binding columns:**
+
+- `device_fingerprint` - SHA-256 hash of the client's device fingerprint (user-agent + screen resolution). `NULL` when the user has disabled token binding or when the client did not supply a fingerprint.
+- `users.token_binding_enabled` (BOOLEAN, default `TRUE`) - Per-user opt-out flag for token binding. Users on shared devices or VPNs can disable it in their settings.
 
 ## API Endpoints
 
@@ -114,14 +123,15 @@ CREATE INDEX idx_refresh_tokens_revoked_at ON refresh_tokens(revoked_at);
 - 500: Server error
 
 **Flow:**
-1. Client sends refresh token (from cookie or request body)
+1. Client sends refresh token (from cookie or request body) and, when binding is enabled, its device fingerprint
 2. Server verifies token hash against database
 3. Server checks token is not revoked and not expired
-4. Server revokes old token (marks revoked_at = NOW())
-5. Server generates new refresh token
-6. Server issues new access token (JWT)
-7. Server sets new refresh token in httpOnly cookie
-8. Client receives new access token in response body
+4. Server verifies the device fingerprint matches the one stored with the token (see [Token Binding](#7-token-binding-device-fingerprint))
+5. Server revokes old token (marks revoked_at = NOW())
+6. Server generates new refresh token, bound to the same fingerprint
+7. Server issues new access token (JWT)
+8. Server sets new refresh token in httpOnly cookie
+9. Client receives new access token in response body
 
 ### 3. Logout Endpoint (Enhanced)
 
@@ -197,6 +207,30 @@ CREATE INDEX idx_refresh_tokens_revoked_at ON refresh_tokens(revoked_at);
 - Tokens checked against expires_at timestamp
 - Expired tokens rejected immediately
 - Cleanup job removes old records
+
+### 7. Token Binding (Device Fingerprint)
+
+Refresh tokens can be bound to the device that created them, reducing the impact of token theft and replay.
+
+**Fingerprint computation**
+
+- The client computes a fingerprint from its user-agent string and screen resolution, e.g. `${navigator.userAgent}|${screen.width}x${screen.height}`.
+- The server hashes the raw fingerprint with SHA-256 before storing or comparing it. The raw fingerprint is never persisted, so the `device_fingerprint` column only ever contains a hash.
+- The fingerprint is sent alongside the refresh token (request body field `deviceFingerprint` or the `X-Device-Fingerprint` header).
+
+**Opt-in / opt-out**
+
+- Token binding is enabled by default for new users (`users.token_binding_enabled = TRUE`).
+- Users on shared devices or VPNs can disable it in their settings (`PATCH /api/v1/users/me/settings` with `{ "tokenBindingEnabled": false }`).
+- When binding is disabled, newly issued refresh tokens are stored with `device_fingerprint = NULL` and the fingerprint is not checked on refresh. Existing bound tokens remain bound until they are rotated.
+- Re-enabling binding takes effect on the next token rotation.
+
+**Mismatch behavior**
+
+- If a refresh token that has a stored `device_fingerprint` is presented with a different fingerprint, the request is rejected with `401`.
+- All refresh tokens for that user are revoked immediately (`revoked_at = NOW()`), forcing re-authentication on every device.
+- A security alert is raised (logged with `user_id`, token id, and the mismatching fingerprint hash) so the event can be picked up by monitoring.
+- A token presented without a fingerprint when one is stored is treated as a mismatch.
 
 ## Implementation Files
 
@@ -369,6 +403,19 @@ See `src/app/api/auth/refresh/__tests__/route.test.ts` for comprehensive test su
 - Check token expiry time
 - Verify token was successfully refreshed
 
+### Issue: "Device fingerprint mismatch"
+
+**Causes:**
+- Refresh token used from a different browser or device
+- Screen resolution changed (e.g. external monitor attached, browser zoom/resize)
+- User-agent changed after a browser update
+- Token binding enabled but client did not send a fingerprint
+
+**Solution:**
+- All refresh tokens for the user have been revoked; redirect to login
+- If the user frequently changes devices or uses a VPN, they can disable token binding in settings
+- Ensure the client sends the same fingerprint format on login and refresh
+
 ### Issue: Refresh token cookie not being set
 
 **Causes:**
@@ -384,7 +431,7 @@ See `src/app/api/auth/refresh/__tests__/route.test.ts` for comprehensive test su
 ## Future Enhancements
 
 1. **Device Tracking** - Track which devices have refresh tokens
-2. **Token Binding** - Bind tokens to IP address or device fingerprint
+2. ~~**Token Binding** - Bind tokens to IP address or device fingerprint~~ - Implemented (device fingerprint binding, opt-out via settings; see [Token Binding](#7-token-binding-device-fingerprint))
 3. **Refresh Token Rotation Policy** - Rotate tokens more frequently
 4. **Multi-Factor Authentication** - Require MFA for sensitive operations
 5. **Token Introspection** - Endpoint to check token validity
