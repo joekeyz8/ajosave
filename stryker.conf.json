@@ -1,0 +1,52 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "packageManager": "npm",
+  "testRunner": "jest",
+  "jest": {
+    "configFile": "jest.config.js",
+    "enableFindRelatedTests": true
+  },
+  "mutate": [
+    "src/server/services/**/*.ts",
+    "src/lib/**/*.ts",
+    "!src/server/services/**/*.spec.ts",
+    "!src/server/services/**/*.test.ts",
+    "!src/lib/**/*.spec.ts",
+    "!src/lib/**/*.test.ts",
+    "!src/**/*.d.ts",
+    "!src/**/__tests__/**",
+    "!src/**/__mocks__/**"
+  ],
+  "reporters": ["progress", "clear-text", "html", "json"],
+  "htmlReporter": {
+    "fileName": "docs/mutation-report/index.html"
+  },
+  "jsonReporter": {
+    "fileName": "docs/mutation-report/mutation-report.json"
+  },
+  "thresholds": {
+    "high": 80,
+    "low": 60,
+    "break": 60
+  },
+  "mutator": {
+    "excludedMutations": ["StringLiteral", "ObjectLiteral"]
+  },
+  "timeoutMS": 10000,
+  "timeoutFactor": 1.5,
+  "concurrency": 4,
+  "maxConcurrentTestRunners": 2,
+  "tempDirName": ".stryker-tmp",
+  "cleanTempDir": "always",
+  "ignoreStatic": true,
+  "disableTypeChecks": "src/**/*.{ts,tsx,js,jsx,mjs,cjs}",
+  "coverageAnalysis": "perTest",
+  "incremental": true,
+  "incrementalFile": "docs/mutation-report/stryker-incremental.json",
+  "plugins": [
+    "@stryker-mutator/jest-runner",
+    "@stryker-mutator/typescript-checker"
+  ],
+  "checkers": ["typescript"],
+  "tsconfigFile": "tsconfig.json"
+}
