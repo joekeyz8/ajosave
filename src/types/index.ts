@@ -7,6 +7,49 @@ export interface User {
   stellarPublicKey?: string;
   reputationScore: number; // 0–100, built from on-time contributions
   createdAt: Date;
+  /** Whether TOTP two-factor authentication is enabled for this account. */
+  totpEnabled?: boolean;
+  /** Encrypted TOTP shared secret (never returned to clients). */
+  totpSecretEncrypted?: string;
+  /** Hashed one-time recovery codes (never returned to clients). */
+  recoveryCodes?: string[];
+}
+
+// ─── Two-factor authentication (TOTP) ─────────────────────────────────────────
+
+/** Response returned when starting TOTP enrollment. */
+export interface TotpEnrollmentResponse {
+  /** Base32-encoded TOTP shared secret for manual entry. */
+  secret: string;
+  /** otpauth:// URI compatible with authenticator apps. */
+  otpauthUri: string;
+  /** Data URL (or raw SVG) of the QR code encoding the otpauth URI. */
+  qrCode: string;
+  /** One-time recovery codes, shown to the user exactly once. */
+  recoveryCodes: string[];
+}
+
+/** Response returned when a login requires a second factor. */
+export interface SecondFactorChallengeResponse {
+  /** Indicates the first factor (phone OTP) succeeded and a TOTP code is required. */
+  requiresTotp: true;
+  /** Opaque challenge token to submit alongside the TOTP code. */
+  challengeToken: string;
+  /** Seconds until the challenge token expires. */
+  expiresIn: number;
+}
+
+/** Request payload for verifying a TOTP code (login or disable). */
+export interface TotpVerifyRequest {
+  code: string;
+  challengeToken?: string;
+}
+
+/** Response returned after successfully verifying a TOTP code. */
+export interface TotpVerifyResponse {
+  verified: boolean;
+  /** Remaining unused recovery codes (only returned on enrollment). */
+  recoveryCodesRemaining?: number;
 }
 
 // ─── Circle ───────────────────────────────────────────────────────────────────

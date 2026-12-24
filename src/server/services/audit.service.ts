@@ -33,7 +33,18 @@ export type AuditAction =
   /** Dispute resolved by an operator */
   | "DISPUTE_RESOLUTION"
   /** Fee or penalty manually waived by operator */
-  | "FEE_WAIVER";
+  | "FEE_WAIVER"
+  // ── Two-factor authentication (TOTP) events ──────────────────────────────
+  /** User enabled TOTP two-factor authentication */
+  | "TOTP_ENABLED"
+  /** User disabled TOTP two-factor authentication */
+  | "TOTP_DISABLED"
+  /** TOTP second factor verified successfully at login */
+  | "TOTP_LOGIN_SUCCESS"
+  /** TOTP second factor verification failed at login */
+  | "TOTP_LOGIN_FAILED"
+  /** A one-time recovery code was consumed during login */
+  | "RECOVERY_CODE_USED";
 
 export type AuditTargetType = "CIRCLE" | "MEMBER" | "USER" | "PAYOUT" | "MESSAGE" | "OTHER";
 
@@ -55,6 +66,10 @@ const PRIVILEGED_ACTIONS = new Set<AuditAction>([
   "BULK_OPERATION",
   "ACCOUNT_SUSPENSION",
   "FEE_WAIVER",
+  "TOTP_ENABLED",
+  "TOTP_DISABLED",
+  "TOTP_LOGIN_FAILED",
+  "RECOVERY_CODE_USED",
 ]);
 
 export interface AuditLog {
