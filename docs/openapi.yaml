@@ -22,13 +22,32 @@ info:
 
     The cron endpoint uses a separate `Authorization: Bearer <CRON_SECRET>` header.
 
+    ## Error Responses
+    Every error response uses the `ApiError` envelope and always includes a
+    machine-readable `code` field drawn from the shared `ErrorCode` enum
+    (`src/types/errors.ts`). Clients should branch on `code`, never on the
+    human-readable `error` message, which may change at any time.
+
+    ```json
+    {
+      "success": false,
+      "error": "Circle not found",
+      "code": "CIRCLE_NOT_FOUND"
+    }
+    ```
+
+    See the `ErrorCode` schema below for the full list of codes.
+
     ## Changelog
+    - **1.2.0** – Added structured error codes: `ApiError.code` is now required
+      and enumerated via the `ErrorCode` schema; all error responses reference
+      the coded `ApiError` schema.
     - **1.1.0** – Documented `/auth/verify-otp`, `/auth/refresh`, `/profile`,
       `/sessions`, `/fx/rate`, `/kyc/verify`, and `/circles/{id}/leave`.
       This is not the full route surface (see `src/app/api/v1/` for every
       handler); coverage will keep expanding incrementally per endpoint.
     - **1.0.0** – Initial versioned spec covering auth, circles, cron, health.
-  version: "1.1.0"
+  version: "1.2.0"
   contact:
     email: security@ajosave.app
   license:
@@ -84,19 +103,59 @@ components:
         data:
           description: Payload – see individual endpoint schemas
 
+    ErrorCode:
+      type: string
+      description: |
+        Machine-readable error code. Mirrors the `ErrorCode` enum in
+        `src/types/errors.ts`. Clients must branch on this value rather than
+        on the human-readable `error` message.
+      enum:
+        - UNAUTHORIZED
+        - FORBIDDEN
+        - NOT_FOUND
+        - VALIDATION_ERROR
+        - INVALID_REQUEST
+        - RATE_LIMITED
+        - INTERNAL_ERROR
+        - CIRCLE_NOT_FOUND
+        - CIRCLE_FULL
+        - CIRCLE_NOT_ACTIVE
+        - CIRCLE_ALREADY_JOINED
+        - NOT_CIRCLE_MEMBER
+        - INVALID_CIRCLE_STATE
+        - CONTRIBUTION_NOT_FOUND
+        - CONTRIBUTION_ALREADY_PAID
+        - PAYMENT_INIT_FAILED
+        - PAYMENT_VERIFICATION_FAILED
+        - OTP_INVALID
+        - OTP_EXPIRED
+        - OTP_LOCKED_OUT
+        - OTP_RATE_LIMITED
+        - REFRESH_TOKEN_INVALID
+        - REFRESH_TOKEN_EXPIRED
+        - SESSION_NOT_FOUND
+        - PROFILE_NOT_FOUND
+        - KYC_REQUIRED
+        - KYC_LIMIT_EXCEEDED
+        - KYC_VERIFICATION_FAILED
+        - FX_RATE_UNAVAILABLE
+        - CRON_UNAUTHORIZED
+        - STELLAR_ERROR
+      example: "CIRCLE_NOT_FOUND"
+
     ApiError:
       type: object
-      required: [success, error]
+      required: [success, error, code]
       properties:
         success:
           type: boolean
           enum: [false]
         error:
           type: string
+          description: Human-readable error message (may change; do not match on it)
           example: "Circle not found"
         code:
-          type: string
-          example: "UNAUTHORIZED"
+          $ref: "#/components/schemas/ErrorCode"
 
     # ── Domain objects ──────────────────────────────────────────────────────────
     Circle:
@@ -281,6 +340,26 @@ components:
             success: false
             error: "Unauthorized"
             code: "UNAUTHORIZED"
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          example:
+            success: false
+            error: "Invalid request body"
+            code: "VALIDATION_ERROR"
+    Forbidden:
+      description: Authenticated but not permitted to perform this action
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          example:
+            success: false
+            error: "Not a member of this circle"
+            code: "NOT_CIRCLE_MEMBER"
     NotFound:
       description: Resource not found
       content:
@@ -290,6 +369,7 @@ components:
           example:
             success: false
             error: "Circle not found"
+            code: "CIRCLE_NOT_FOUND"
     TooManyRequests:
       description: Rate limit exceeded
       content:
@@ -299,6 +379,7 @@ components:
           example:
             success: false
             error: "Too many requests. Please wait before requesting another OTP."
+            code: "RATE_LIMITED"
     InternalError:
       description: Unexpected server error
       content:
@@ -353,6 +434,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+              example:
+                success: false
+                error: "Invalid phone number"
+                code: "VALIDATION_ERROR"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -435,6 +520,15 @@ paths:
                                 type: integer
                               lockoutRemainingSeconds:
                                 type: integer
+              example:
+                success: false
+                error: "Invalid or expired OTP"
+                code: "OTP_INVALID"
+                data:
+                  lockout:
+                    isLocked: false
+                    attempts: 2
+                    remainingAttempts: 3
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -481,12 +575,20 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+              example:
+                success: false
+                error: "Refresh token is required"
+                code: "VALIDATION_ERROR"
         "401":
           description: Invalid or expired refresh token
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+              example:
+                success: false
+                error: "Invalid or expired refresh token"
+                code: "REFRESH_TOKEN_INVALID"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -590,11 +692,7 @@ paths:
                       data:
                         $ref: "#/components/schemas/Circle"
         "400":
-          description: Validation error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ApiError"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
@@ -680,6 +778,17 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+              examples:
+                validationError:
+                  value:
+                    success: false
+                    error: "Invalid Stellar public key"
+                    code: "VALIDATION_ERROR"
+                circleFull:
+                  value:
+                    success: false
+                    error: "Circle is full"
+                    code: "CIRCLE_FULL"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
@@ -729,14 +838,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+              example:
+                success: false
+                error: "Circle is not active"
+                code: "CIRCLE_NOT_ACTIVE"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Not a member of this circle
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ApiError"
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "500":
@@ -850,14 +959,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+              example:
+                success: false
+                error: "Invalid status filter"
+                code: "VALIDATION_ERROR"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Not a member of this circle
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ApiError"
+          $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -941,11 +1050,7 @@ paths:
         "200":
           description: Profile updated
         "400":
-          description: Validation error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ApiError"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
 
@@ -1079,6 +1184,25 @@ paths:
                             type: string
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: KYC limit exceeded or verification required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+              examples:
+                kycLimitExceeded:
+                  value:
+                    success: false
+                    error: "KYC verification limit exceeded"
+                    code: "KYC_LIMIT_EXCEEDED"
+                kycRequired:
+                  value:
+                    success: false
+                    error: "KYC verification required"
+                    code: "KYC_REQUIRED"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   # ── Cron ────────────────────────────────────────────────────────────────────
   /cron/cycle:
@@ -1109,7 +1233,15 @@ paths:
                             type: string
                             example: "Cycle check complete"
         "401":
-          $ref: "#/components/responses/Unauthorized"
+          description: Missing or invalid cron bearer token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+              example:
+                success: false
+                error: "Unauthorized"
+                code: "CRON_UNAUTHORIZED"
 
   # ── Health ──────────────────────────────────────────────────────────────────
   /health:

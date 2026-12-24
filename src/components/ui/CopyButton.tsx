@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import styles from "./CopyButton.module.css";
 
 interface CopyButtonProps {
@@ -8,17 +8,54 @@ interface CopyButtonProps {
   label?: string;
 }
 
+function selectTextFallback(text: string) {
+  if (typeof document === "undefined") return;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  textarea.setSelectionRange(0, text.length);
+  try {
+    document.execCommand("copy");
+  } catch {
+    // Selection remains so the user can copy manually.
+  }
+  document.body.removeChild(textarea);
+}
+
 export function CopyButton({ text, label = "Copy" }: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    };
+  }, []);
+
+  const showCopied = () => {
+    setCopied(true);
+    if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    timeoutRef.current = setTimeout(() => setCopied(false), 2000);
+  };
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      console.error("Failed to copy:", err);
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showCopied();
+        return;
+      } catch (err) {
+        console.error("Failed to copy:", err);
+      }
     }
+    selectTextFallback(text);
   };
 
   return (
@@ -26,9 +63,14 @@ export function CopyButton({ text, label = "Copy" }: CopyButtonProps) {
       type="button"
       className={styles.copyButton}
       onClick={handleCopy}
-      aria-label={label}
-      title={label}
+      aria-label={copied ? "Copied!" : label}
+      title={copied ? "Copied!" : label}
     >
+      {copied && (
+        <span className={styles.tooltip} role="status" aria-live="polite">
+          Copied!
+        </span>
+      )}
       {copied ? (
         <svg
           className={styles.icon}

@@ -38,6 +38,12 @@ export interface WebSocketEvents {
     content: string;
     createdAt: string;
   };
+  "chat:read": {
+    circleId: string;
+    userId: string;
+    unreadCount: number;
+    timestamp: string;
+  };
 }
 
 /**

@@ -360,3 +360,97 @@ export async function adminDeleteReaction(
 
   await query(`DELETE FROM message_reactions WHERE id = $1`, [reactionId]);
 }
+
+// ─── Read state ───────────────────────────────────────────────────────────────
+
+/**
+ * Per-user, per-circle chat read state.
+ *
+ * Privacy: read state is strictly private to the requesting user. These
+ * helpers never accept or return another user's read position, so no read
+ * receipts are ever exposed to other circle members.
+ *
+ * Schema (see migration):
+ *   CREATE TABLE chat_read_state (
+ *     user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ *     circle_id   uuid NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+ *     last_read_at timestamptz NOT NULL DEFAULT NOW(),
+ *     PRIMARY KEY (user_id, circle_id)
+ *   );
+ */
+
+/**
+ * Mark all messages in a circle's chat as read for the given user.
+ * Upserts the user's last-read timestamp to NOW() and returns the
+ * resulting unread count (which will be 0 unless new messages arrive
+ * concurrently).
+ */
+export async function markCircleChatRead(
+  circleId: string,
+  userId: string
+): Promise<number> {
+  await query(
+    `INSERT INTO chat_read_state (user_id, circle_id, last_read_at)
+     VALUES ($1, $2, NOW())
+     ON CONFLICT (user_id, circle_id)
+     DO UPDATE SET last_read_at = EXCLUDED.last_read_at`,
+    [userId, circleId]
+  );
+
+  return getUnreadCount(circleId, userId);
+}
+
+/**
+ * Count unread messages in a circle for the given user: messages created
+ * after the user's last_read_at, excluding the user's own messages.
+ * If the user has never read the circle, all messages from other users
+ * are counted as unread.
+ */
+export async function getUnreadCount(
+  circleId: string,
+  userId: string
+): Promise<number> {
+  const { rows } = await query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count
+     FROM circle_messages cm
+     LEFT JOIN chat_read_state crs
+       ON crs.circle_id = cm.circle_id AND crs.user_id = $2
+     WHERE cm.circle_id = $1
+       AND cm.user_id <> $2
+       AND (crs.last_read_at IS NULL OR cm.created_at > crs.last_read_at)`,
+    [circleId, userId]
+  );
+
+  return parseInt(rows[0]?.count ?? "0", 10);
+}
+
+/**
+ * Compute unread counts for a batch of circles for a single user.
+ * Returns a map of circleId → unread count. Circles with no unread
+ * messages are omitted from the map.
+ */
+export async function getUnreadCountsForCircles(
+  circleIds: string[],
+  userId: string
+): Promise<Record<string, number>> {
+  if (circleIds.length === 0) return {};
+
+  const { rows } = await query<{ circle_id: string; count: string }>(
+    `SELECT cm.circle_id, COUNT(*)::text AS count
+     FROM circle_messages cm
+     LEFT JOIN chat_read_state crs
+       ON crs.circle_id = cm.circle_id AND crs.user_id = $2
+     WHERE cm.circle_id = ANY($1::uuid[])
+       AND cm.user_id <> $2
+       AND (crs.last_read_at IS NULL OR cm.created_at > crs.last_read_at)
+     GROUP BY cm.circle_id`,
+    [circleIds, userId]
+  );
+
+  const result: Record<string, number> = {};
+  for (const row of rows) {
+    const count = parseInt(row.count, 10);
+    if (count > 0) result[row.circle_id] = count;
+  }
+  return result;
+}
