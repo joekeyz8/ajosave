@@ -23,7 +23,51 @@ import { ContributeButton } from "@/components/circle/ContributeButton";
 import { DisputeForm } from "@/components/circle/DisputeForm";
 import { EarlyExitButton } from "@/components/circle/EarlyExitButton";
 import { SectionErrorBoundary } from "@/components/ui/SectionErrorBoundary";
+import Link from "next/link";
 import styles from "./page.module.css";
+
+.breadcrumb {
+  margin-bottom: var(--space-4);
+}
+
+.breadcrumbList {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.breadcrumbItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.breadcrumbItem + .breadcrumbItem::before {
+  content: "/";
+  color: var(--color-text-secondary);
+}
+
+.breadcrumbLink {
+  color: var(--color-text-secondary);
+  text-decoration: none;
+}
+
+.breadcrumbLink:hover {
+  color: var(--color-text-primary);
+  text-decoration: underline;
+}
+
+@media (max-width: 768px) {
+  .breadcrumb {
+    display: none;
+  }
+}
 
 interface Props {
   params: { id: string };
@@ -87,10 +131,31 @@ export default async function CircleDetailPage({ params }: Props) {
     waitlistPosition = status.position;
   }
 
+  const breadcrumb = (
+    <nav aria-label="Breadcrumb" className={styles.breadcrumb}>
+      <ol className={styles.breadcrumbList}>
+        <li className={styles.breadcrumbItem}>
+          <Link href="/" className={styles.breadcrumbLink}>
+            Home
+          </Link>
+        </li>
+        <li className={styles.breadcrumbItem}>
+          <Link href="/circles" className={styles.breadcrumbLink}>
+            Circles
+          </Link>
+        </li>
+        <li className={styles.breadcrumbItem} aria-current="page">
+          {circle.name}
+        </li>
+      </ol>
+    </nav>
+  );
+
   if (circle.status === "completed") {
     return (
       <div className={styles.page}>
         <div className="container">
+          {breadcrumb}
           <CircleCompletionScreen circle={circle} members={members} />
         </div>
       </div>
@@ -102,6 +167,8 @@ export default async function CircleDetailPage({ params }: Props) {
       <div className="container">
         {/* Fire success toast when arriving from CreateCircleWizard (#393) */}
         <CircleCreatedToast />
+
+        {breadcrumb}
 
         <div className={styles.header}>
           <div>
