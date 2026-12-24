@@ -91,7 +91,8 @@ jobs:
         run: |
           # Run for $FUZZ_DURATION seconds. Any panic found by the fuzzer is a
           # critical bug and fails the job; artefacts are still uploaded below.
-          cargo fuzz run ${{ matrix.target }} \
+          # `+nightly` overrides the stable pin in contracts/rust-toolchain.toml.
+          cargo +nightly fuzz run ${{ matrix.target }} \
             -- -max_total_time=${FUZZ_DURATION} \
                -print_final_stats=1 \
                -artifact_prefix=/tmp/fuzz-${{ matrix.target }}-
@@ -130,7 +131,7 @@ jobs:
                 '',
                 '### Next steps',
                 '1. Download the crash corpus artefact from the run.',
-                '2. Reproduce locally: `cargo fuzz run <target> <crash-file>`.',
+                '2. Reproduce locally: `cargo +nightly fuzz run <target> <crash-file>`.',
                 '3. Fix the underlying issue and add a regression test in `fuzz_tests.rs`.',
                 '4. Re-run `npm run contract:test` before opening a PR.',
               ].join('\n'),
